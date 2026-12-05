@@ -1,7 +1,7 @@
 # Settings for analyze.py (and the re-analyze button in app.py).
 
 # Your chess.com username: decides which side of each game is "mine".
-username = ""
+username = "joshuah14782"
 
 [engine]
 # Path to the Stockfish binary, or just "stockfish" if it is on your PATH.
