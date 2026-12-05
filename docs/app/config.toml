@@ -1,0 +1,28 @@
+# Settings for analyze.py (and the re-analyze button in app.py).
+
+# Your chess.com username: decides which side of each game is "mine".
+username = "joshuah14782"
+
+[engine]
+# Path to the Stockfish binary, or just "stockfish" if it is on your PATH.
+path = "stockfish"
+# Per engine process. Total CPU use is workers * threads, total memory
+# workers * hash (MB).
+threads = 1
+hash = 128
+# Search limit per position. Set depth, time (seconds), or both; with both the
+# search stops at whichever is reached first. Comment depth out for time only.
+depth = 18
+# time = 0.5
+
+[classification]
+# Points of win probability (0-100) a move must throw away to get each label.
+# Lichess uses 5 / 10 / 15; chess.com's review is closer to 5 / 10 / 20.
+# After changing these run: python analyze.py --reclassify
+inaccuracy = 5
+mistake = 10
+blunder = 20
+
+[analysis]
+# Games analysed in parallel, one engine each. 0 = CPU count / threads.
+workers = 0

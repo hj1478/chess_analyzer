@@ -2,7 +2,19 @@
 
 import pytest
 
-from analyze import classify, game_accuracy, move_accuracy, opening_name, parse_time_control, win_prob
+import sqlite3
+
+from analyze import (
+    SCHEMA,
+    Thresholds,
+    classify,
+    game_accuracy,
+    move_accuracy,
+    opening_name,
+    parse_time_control,
+    reclassify,
+    win_prob,
+)
 
 
 # Reference values of Lichess's formula, computed independently of analyze.py.
@@ -49,6 +61,31 @@ def test_classify_thresholds(drop, label):
 
 def test_engine_first_choice_is_always_best():
     assert classify(12, is_best=True) == "Best"
+
+
+def test_custom_thresholds():
+    lenient = Thresholds(blunder=20)
+    assert classify(17, t=lenient) == "Mistake"
+    assert classify(20, t=lenient) == "Blunder"
+    with pytest.raises(ValueError):
+        Thresholds(mistake=25, blunder=20)
+
+
+def test_reclassify_relabels_stored_moves():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO games (id) VALUES ('g')")
+    drops = [(1, "e2e4", "e2e4", 17.0), (2, "a7a6", "e7e5", 17.0), (3, "g1f3", "d2d4", 22.0), (4, "h7h6", "g8f6", 0.0)]
+    for ply, uci, best, drop in drops:
+        conn.execute(
+            "INSERT INTO moves (game_id, ply, uci, best_move, win_drop, classification) VALUES ('g', ?, ?, ?, ?, ?)",
+            (ply, uci, best, drop, classify(drop, uci == best)),
+        )
+    labels = lambda: [r[0] for r in conn.execute("SELECT classification FROM moves ORDER BY ply")]
+    assert labels() == ["Best", "Blunder", "Blunder", "Best"]
+    assert reclassify(conn, Thresholds(blunder=20)) == 1
+    assert labels() == ["Best", "Mistake", "Blunder", "Best"]
+    assert reclassify(conn, Thresholds(blunder=20)) == 0
 
 
 @pytest.mark.parametrize(

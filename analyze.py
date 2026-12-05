@@ -3,6 +3,7 @@
 
     python analyze.py                 # settings from config.toml
     python analyze.py --depth 14 --workers 4 --max-games 50
+    python analyze.py --reclassify    # apply changed thresholds, no engine needed
 
 Results go to SQLite (data/analysis.db), tables `games` and `moves`. A game is
 written in one transaction once it is fully analysed, so the run can be
@@ -41,12 +42,30 @@ MATE_CP = 10000
 PV_PLIES = 12  # how much of each engine line is stored
 DEFAULT_DEPTH = 18
 
-# Win-probability drop (percentage points) at which a move gets each label.
-# Lichess defines Inaccuracy/Mistake/Blunder as 0.1/0.2/0.3 on its [-1, 1]
-# winning-chances scale, which is 5/10/15 points on the 0-100 scale used here.
-# Lichess has no Good/Excellent/Best labels; the Good cut-off is our own.
-BLUNDER, MISTAKE, INACCURACY, GOOD = 15.0, 10.0, 5.0, 2.0
 CLASSES = ["Best", "Excellent", "Good", "Inaccuracy", "Mistake", "Blunder"]
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """Win-probability drop (percentage points) at which a move gets each label.
+
+    The defaults are Lichess's: it defines Inaccuracy/Mistake/Blunder as
+    0.1/0.2/0.3 on its [-1, 1] winning-chances scale, which is 5/10/15 points
+    on the 0-100 scale used here. Lichess has no Good/Excellent/Best labels;
+    the Good cut-off is our own. config.toml can override all but Good.
+    """
+
+    good: float = 2.0
+    inaccuracy: float = 5.0
+    mistake: float = 10.0
+    blunder: float = 15.0
+
+    def __post_init__(self) -> None:
+        if not 0 < self.good <= self.inaccuracy <= self.mistake <= self.blunder:
+            raise ValueError("classification thresholds must rise: good <= inaccuracy <= mistake <= blunder")
+
+
+LICHESS = Thresholds()
 
 console = Console(stderr=True)
 
@@ -59,17 +78,17 @@ def win_prob(cp: float) -> float:
     return 50 + 50 * (2 / (1 + math.exp(-0.00368208 * cp)) - 1)
 
 
-def classify(win_drop: float, is_best: bool = False) -> str:
+def classify(win_drop: float, is_best: bool = False, t: Thresholds = LICHESS) -> str:
     """Label a move by how many win-probability points it gave away."""
     if is_best or win_drop <= 0:
         return "Best"
-    if win_drop >= BLUNDER:
+    if win_drop >= t.blunder:
         return "Blunder"
-    if win_drop >= MISTAKE:
+    if win_drop >= t.mistake:
         return "Mistake"
-    if win_drop >= INACCURACY:
+    if win_drop >= t.inaccuracy:
         return "Inaccuracy"
-    if win_drop >= GOOD:
+    if win_drop >= t.good:
         return "Good"
     return "Excellent"
 
@@ -127,6 +146,7 @@ class Config:
     depth: int | None = DEFAULT_DEPTH
     time: float | None = None
     workers: int = 0
+    thresholds: Thresholds = LICHESS
 
     @property
     def limit(self) -> chess.engine.Limit:
@@ -152,6 +172,9 @@ def load_config(path: Path | str = "config.toml") -> Config:
         depth=depth,
         time=time,
         workers=int(raw.get("analysis", {}).get("workers", 0)),
+        thresholds=Thresholds(
+            **{k: float(v) for k, v in raw.get("classification", {}).items() if k in ("inaccuracy", "mistake", "blunder")}
+        ),
     )
 
 
@@ -223,6 +246,31 @@ def connect(path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
     return conn
+
+
+def reclassify(conn: sqlite3.Connection, t: Thresholds) -> int:
+    """Relabel every stored move with thresholds `t`; returns how many labels changed.
+
+    Needs no engine: a label depends only on the stored win-probability drop.
+    """
+    with conn:
+        return conn.execute(
+            """
+            UPDATE moves SET classification = new.label
+            FROM (
+                SELECT game_id, ply, CASE
+                    WHEN uci = best_move OR win_drop <= 0 THEN 'Best'
+                    WHEN win_drop >= :blunder THEN 'Blunder'
+                    WHEN win_drop >= :mistake THEN 'Mistake'
+                    WHEN win_drop >= :inaccuracy THEN 'Inaccuracy'
+                    WHEN win_drop >= :good THEN 'Good'
+                    ELSE 'Excellent' END AS label
+                FROM moves
+            ) AS new
+            WHERE moves.game_id = new.game_id AND moves.ply = new.ply AND moves.classification <> new.label
+            """,
+            {"blunder": t.blunder, "mistake": t.mistake, "inaccuracy": t.inaccuracy, "good": t.good},
+        ).rowcount
 
 
 def save_game(conn: sqlite3.Connection, game: dict, moves: list[dict]) -> None:
@@ -377,6 +425,7 @@ def analyze_game(
     pgn_text: str,
     username: str,
     limit: chess.engine.Limit,
+    thresholds: Thresholds = LICHESS,
 ) -> tuple[dict, list[dict]]:
     """Analyse one game. Returns (row for `games`, rows for `moves`)."""
     game = chess.pgn.read_game(io.StringIO(pgn_text))
@@ -409,7 +458,8 @@ def analyze_game(
         before, mover = boards[i], boards[i].turn
         mine = mover == me
         best = evals[i].pv[0] if evals[i].pv else None
-        drop = max(0.0, wins[i] - wins[i + 1] if mine else wins[i + 1] - wins[i])
+        # Rounded before labelling so that reclassify(), which sees the stored value, agrees.
+        drop = round(max(0.0, wins[i] - wins[i + 1] if mine else wins[i + 1] - wins[i]), 2)
         moves.append(
             {
                 "game_id": None,
@@ -432,8 +482,8 @@ def analyze_game(
                 "refutation_line": line_uci(evals[i + 1].pv),
                 "win_before": round(wins[i], 2),
                 "win_after": round(wins[i + 1], 2),
-                "win_drop": round(drop, 2),
-                "classification": classify(drop, is_best=node.move == best),
+                "win_drop": drop,
+                "classification": classify(drop, node.move == best, thresholds),
             }
         )
 
@@ -497,7 +547,7 @@ def _work(task: tuple[str, str]) -> tuple[str, dict | None, list[dict] | None, s
     global _engine
     gid, pgn_text = task
     try:
-        row, moves = analyze_game(_engine, pgn_text, _cfg.username, _cfg.limit)
+        row, moves = analyze_game(_engine, pgn_text, _cfg.username, _cfg.limit, _cfg.thresholds)
         return gid, row, moves, None
     except chess.engine.EngineTerminatedError as exc:  # restart so later games still run
         try:
@@ -519,6 +569,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--time", type=float, help="seconds per position (overrides the config's limit)")
     parser.add_argument("--workers", type=int, help="parallel games, one engine each")
     parser.add_argument("--max-games", type=int, help="analyse at most this many new games")
+    parser.add_argument(
+        "--reclassify", action="store_true", help="only relabel stored moves with the config's thresholds (no engine)"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -532,6 +585,15 @@ def main(argv: list[str] | None = None) -> int:
         cfg.depth, cfg.time = args.depth, args.time
     if args.workers:
         cfg.workers = args.workers
+    if args.reclassify:
+        if not args.db.exists():
+            console.print(f"[red]{args.db} not found.[/red]")
+            return 2
+        conn = connect(args.db)
+        changed = reclassify(conn, cfg.thresholds)
+        conn.close()
+        console.print(f"Relabelled {changed} move(s) in {args.db}")
+        return 0
     if not cfg.username:
         console.print(f"[red]Set `username` in {args.config} (or pass --username).[/red]")
         return 2
@@ -548,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     conn = connect(args.db)
+    reclassify(conn, cfg.thresholds)  # keep earlier games consistent with the current thresholds
     done = {row[0] for row in conn.execute("SELECT id FROM games")}
     tasks, seen = [], set()
     already = not_mine = variants = 0

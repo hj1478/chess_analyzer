@@ -15,6 +15,14 @@ hash = 128
 depth = 18
 # time = 0.5
 
+[classification]
+# Points of win probability (0-100) a move must throw away to get each label.
+# Lichess uses 5 / 10 / 15; chess.com's review is closer to 5 / 10 / 20.
+# After changing these run: python analyze.py --reclassify
+inaccuracy = 5
+mistake = 10
+blunder = 20
+
 [analysis]
 # Games analysed in parallel, one engine each. 0 = CPU count / threads.
 workers = 0

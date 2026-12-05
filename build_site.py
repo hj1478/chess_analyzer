@@ -20,7 +20,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 STLITE = "1.13.0"  # bundles Streamlit 1.65
-SOURCES = ["app.py", "analyze.py", "report.py"]
+SOURCES = ["app.py", "analyze.py", "report.py", "patterns.py", "config.toml"]  # config: move-grade cut-offs
 # python-chess publishes no wheel on PyPI, so one is built here and served from docs/.
 PYPI = ["rich", "pandas", "altair"]
 
@@ -41,7 +41,7 @@ PAGE = """<!doctype html>
       mount(
         {{
           entrypoint: "app.py",
-          streamlitConfig: {{ "client.toolbarMode": "viewer" }},
+          streamlitConfig: {{ "client.toolbarMode": "viewer", "theme.primaryColor": "#257de0" }},
           requirements: [here({wheel}), ...{pypi}],
           files: Object.fromEntries(Object.entries(files).map(([name, path]) => [name, {{ url: here(path) }}])),
         }},
@@ -87,7 +87,17 @@ def main(argv: list[str] | None = None) -> int:
         files[name] = f"app/{name}"
 
     subprocess.run(
-        [sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "--wheel-dir", str(out / "wheels"), f"chess=={version('chess')}"],
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "--quiet",
+            "--no-deps",
+            "--wheel-dir",
+            str(out / "wheels"),
+            f"chess=={version('chess')}",
+        ],
         check=True,
     )
     wheel = next((out / "wheels").glob("chess-*.whl"))
@@ -100,7 +110,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{args.db} not found: building the site without data")
 
     (out / "index.html").write_text(
-        PAGE.format(stlite=STLITE, files=json.dumps(files), wheel=json.dumps(f"wheels/{wheel.name}"), pypi=json.dumps(PYPI)),
+        PAGE.format(
+            stlite=STLITE, files=json.dumps(files), wheel=json.dumps(f"wheels/{wheel.name}"), pypi=json.dumps(PYPI)
+        ),
         encoding="utf-8",
     )
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())

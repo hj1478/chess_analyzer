@@ -11,11 +11,11 @@
     <script type="module">
       import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.js";
       const here = (path) => new URL(path, window.location.href).href;
-      const files = {"app.py": "app/app.py", "analyze.py": "app/analyze.py", "report.py": "app/report.py", "data/analysis.db": "analysis.db"};
+      const files = {"app.py": "app/app.py", "analyze.py": "app/analyze.py", "report.py": "app/report.py", "patterns.py": "app/patterns.py", "config.toml": "app/config.toml", "data/analysis.db": "analysis.db"};
       mount(
         {
           entrypoint: "app.py",
-          streamlitConfig: { "client.toolbarMode": "viewer" },
+          streamlitConfig: { "client.toolbarMode": "viewer", "theme.primaryColor": "#257de0" },
           requirements: [here("wheels/chess-1.11.2-py3-none-any.whl"), ...["rich", "pandas", "altair"]],
           files: Object.fromEntries(Object.entries(files).map(([name, path]) => [name, { url: here(path) }])),
         },
