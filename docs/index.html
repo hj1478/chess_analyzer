@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Chess analyzer</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.css">
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.js";
+      const here = (path) => new URL(path, window.location.href).href;
+      const files = {"app.py": "app/app.py", "analyze.py": "app/analyze.py", "report.py": "app/report.py"};
+      mount(
+        {
+          entrypoint: "app.py",
+          streamlitConfig: { "client.toolbarMode": "viewer" },
+          requirements: [here("wheels/chess-1.11.2-py3-none-any.whl"), ...["rich", "pandas", "altair"]],
+          files: Object.fromEntries(Object.entries(files).map(([name, path]) => [name, { url: here(path) }])),
+        },
+        document.getElementById("root"),
+      );
+    </script>
+  </body>
+</html>

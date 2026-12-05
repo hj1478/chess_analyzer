@@ -3,7 +3,8 @@
     streamlit run app.py
 
 Reads data/analysis.db (written by analyze.py). The "Re-analyze" button uses
-the engine settings in config.toml.
+the engine settings in config.toml. build_site.py packages this same file to
+run in the browser on GitHub Pages, where that button is hidden.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import base64
 import html
 import sqlite3
+import sys
 from pathlib import Path
 
 import altair as alt
@@ -26,6 +28,7 @@ import report
 DB = Path("data/analysis.db")
 CONFIG = Path("config.toml")
 BOARD_SIZE = 480
+IN_BROWSER = sys.platform == "emscripten"  # the static site (stlite): no engine available
 
 # Classification marks: a colour dot plus the usual annotation glyph, so the
 # three error classes never rely on colour alone.
@@ -240,6 +243,10 @@ def game_tab(game: pd.Series, moves: list[dict]) -> None:
         st.markdown(move_list(moves, ply), unsafe_allow_html=True)
 
     st.divider()
+    limit = f"depth {int(game['depth'])}" if pd.notna(game["depth"]) else f"{game['time_limit']}s per position"
+    if IN_BROWSER:
+        st.caption(f"Analysis: {game['engine']}, {limit}. Re-analysis needs Stockfish, so it only works when run locally.")
+        return
     depth_col, button_col, _ = st.columns([2, 3, 7], vertical_alignment="bottom")
     current = int(game["depth"]) if pd.notna(game["depth"]) else analyze.DEFAULT_DEPTH
     depth = depth_col.number_input("Depth", min_value=1, max_value=40, value=min(current + 4, 40), step=1)
@@ -252,7 +259,6 @@ def game_tab(game: pd.Series, moves: list[dict]) -> None:
         else:
             st.cache_data.clear()
             st.rerun()
-    limit = f"depth {int(game['depth'])}" if pd.notna(game["depth"]) else f"{game['time_limit']}s per position"
     st.caption(f"Current analysis: {game['engine']}, {limit}.")
 
 
@@ -395,7 +401,10 @@ def stats_tab(tables: dict[str, pd.DataFrame], games: pd.DataFrame) -> None:
 def main() -> None:
     st.title("Chess analyzer")
     if not DB.exists():
-        st.error(f"{DB} not found. Run `python fetch.py <username>` and `python analyze.py` first.")
+        if IN_BROWSER:
+            st.info("No analysed games have been published here yet.")
+        else:
+            st.error(f"{DB} not found. Run `python fetch.py <username>` and `python analyze.py` first.")
         st.stop()
     stamp = DB.stat().st_mtime
     games = load_games(stamp)

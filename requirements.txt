@@ -3,5 +3,5 @@ requests>=2.32
 rich>=13.7
 pandas>=2.2
 altair>=5
-streamlit>=1.68
+streamlit>=1.65
 pytest>=8
