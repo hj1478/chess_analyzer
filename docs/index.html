@@ -11,7 +11,7 @@
     <script type="module">
       import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.js";
       const here = (path) => new URL(path, window.location.href).href;
-      const files = {"app.py": "app/app.py", "analyze.py": "app/analyze.py", "report.py": "app/report.py"};
+      const files = {"app.py": "app/app.py", "analyze.py": "app/analyze.py", "report.py": "app/report.py", "data/analysis.db": "analysis.db"};
       mount(
         {
           entrypoint: "app.py",
