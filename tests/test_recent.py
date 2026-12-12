@@ -4,9 +4,11 @@ import sqlite3
 
 import pytest
 
+import chess.pgn
+
 import patterns
 import report
-from analyze import SCHEMA
+from analyze import SCHEMA, connect, relink
 
 START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 # (id, played at, blunders by me): g4 is the newest, g0 has no date.
@@ -30,7 +32,16 @@ def db(tmp_path):
             conn.execute(
                 "INSERT INTO moves (game_id, ply, move_number, color, mine, san, uci, fen, eval_before, eval_after,"
                 " win_before, win_after, win_drop, classification) VALUES (?, ?, ?, ?, ?, 'e4', 'e2e4', ?, 0, 0, 50, 50, ?, ?)",
-                (gid, ply, (ply + 1) // 2, "white" if mine else "black", mine, START, 30.0 if label == "Blunder" else 0.0, label),
+                (
+                    gid,
+                    ply,
+                    (ply + 1) // 2,
+                    "white" if mine else "black",
+                    mine,
+                    START,
+                    30.0 if label == "Blunder" else 0.0,
+                    label,
+                ),
             )
     conn.commit()
     conn.close()
@@ -71,3 +82,41 @@ def test_build_uses_only_the_selected_games(db):
 def test_patterns_rows_follow_the_same_selection(db):
     assert {row["game_id"] for row in patterns.load_rows(db, 2)} == {"g4", "g3"}
     assert len(patterns.load_rows(db)) == 15
+
+
+def pgn_game(link, white="me", black="them", date="2026.01.04", time="10:00:00"):
+    headers = chess.pgn.Headers(White=white, Black=black, UTCDate=date, UTCTime=time, Link=link)
+    return headers, "1. e4 e5 *"
+
+
+def relink_db(tmp_path, ids):
+    conn = connect(tmp_path / "relink.db")
+    for gid in ids:
+        conn.execute(
+            "INSERT INTO games (id, url, white, black, played_at) VALUES (?, ?, 'me', 'them', '2026-01-04 10:00:00')",
+            (gid, gid),
+        )
+        conn.execute("INSERT INTO moves (game_id, ply, uci) VALUES (?, 1, 'e2e4')", (gid,))
+    conn.commit()
+    return conn
+
+
+def test_relink_moves_analysis_to_the_new_link(tmp_path):
+    conn = relink_db(tmp_path, ["old-link"])
+    assert relink(conn, [pgn_game("new-link")]) == 1
+    assert conn.execute("SELECT id, url FROM games").fetchall() == [("new-link", "new-link")]
+    assert conn.execute("SELECT game_id FROM moves").fetchall() == [("new-link",)]
+    assert relink(conn, [pgn_game("new-link")]) == 0
+
+
+def test_relink_drops_a_copy_analysed_under_both_links(tmp_path):
+    conn = relink_db(tmp_path, ["old-link", "new-link"])
+    assert relink(conn, [pgn_game("new-link")]) == 1
+    assert conn.execute("SELECT id FROM games").fetchall() == [("new-link",)]
+    assert conn.execute("SELECT game_id FROM moves").fetchall() == [("new-link",)]
+
+
+def test_relink_leaves_other_games_alone(tmp_path):
+    conn = relink_db(tmp_path, ["old-link"])
+    assert relink(conn, [pgn_game("other", time="10:00:01"), pgn_game("another", black="someone else")]) == 0
+    assert conn.execute("SELECT id FROM games").fetchall() == [("old-link",)]

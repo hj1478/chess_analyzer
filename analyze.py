@@ -293,6 +293,42 @@ def save_game(conn: sqlite3.Connection, game: dict, moves: list[dict]) -> None:
             )
 
 
+def relink(conn: sqlite3.Connection, games: list[tuple[chess.pgn.Headers, str]]) -> int:
+    """Follow games whose link changed since they were analysed.
+
+    chess.com has re-issued game links (numeric ids became UUIDs), which would
+    make an analysed game look new and count twice. The same two players
+    starting at the same second is the same game: its stored analysis is moved
+    to the link in the PGN, or dropped if that link is analysed too. Returns
+    the number of games fixed.
+    """
+    stored: dict[tuple, set[str]] = {}
+    for gid, white, black, played in conn.execute(
+        "SELECT id, white, black, played_at FROM games WHERE played_at IS NOT NULL"
+    ):
+        stored.setdefault((white, black, played), set()).add(gid)
+    fixed = 0
+    for headers, text in games:
+        ids = stored.get((headers.get("White"), headers.get("Black"), played_at(headers)), set())
+        new = game_id(headers, text)
+        stale = sorted(ids - {new})
+        if not stale:
+            continue
+        with conn:
+            conn.execute("PRAGMA defer_foreign_keys = ON")  # the two UPDATEs below are consistent only together
+            if new not in ids:
+                keep = stale.pop()
+                conn.execute("UPDATE games SET id = ?, url = ? WHERE id = ?", (new, headers.get("Link"), keep))
+                conn.execute("UPDATE moves SET game_id = ? WHERE game_id = ?", (new, keep))
+            for old in stale:
+                conn.execute("DELETE FROM moves WHERE game_id = ?", (old,))
+                conn.execute("DELETE FROM games WHERE id = ?", (old,))
+        ids.clear()
+        ids.add(new)
+        fixed += 1
+    return fixed
+
+
 # ------------------------------------------------------------- PGN helpers
 
 
@@ -621,10 +657,14 @@ def main(argv: list[str] | None = None) -> int:
 
     conn = connect(args.db)
     reclassify(conn, cfg.thresholds)  # keep earlier games consistent with the current thresholds
+    games = split_pgn(args.pgn.read_text(encoding="utf-8"))
+    relinked = relink(conn, games)
+    if relinked:
+        console.print(f"{relinked} analysed game(s) had a new link on chess.com; kept their analysis.")
     done = {row[0] for row in conn.execute("SELECT id FROM games")}
     mine, seen = [], set()  # (played at, id, pgn) for every game of mine that can be analysed
     not_mine = variants = 0
-    for headers, text in split_pgn(args.pgn.read_text(encoding="utf-8")):
+    for headers, text in games:
         gid = game_id(headers, text)
         if gid in seen:
             continue
