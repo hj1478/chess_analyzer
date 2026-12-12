@@ -29,6 +29,8 @@ import report
 
 DB = Path("data/analysis.db")
 CONFIG = Path("config.toml")
+SMALL_SAMPLE = 30  # below this many games, statistics are flagged as noisy
+PRESETS = (10, 25, 50, 100, 200)  # "most recent N games" choices offered in the sidebar
 IN_BROWSER = sys.platform == "emscripten"  # the static site (stlite): no engine available
 
 # Move classes, best to worst: (fill, text colour on that fill, annotation glyph).
@@ -127,16 +129,16 @@ def load_moves(game_id: str, stamp: float) -> list[dict]:
 
 
 @st.cache_data(show_spinner="Crunching the numbers...")
-def load_stats(stamp: float) -> dict:
-    """Everything the statistics tab shows."""
-    games, moves = report.load(DB)
+def load_stats(stamp: float, last: int | None) -> dict:
+    """Everything the statistics tab shows, for my `last` most recent games (None = all)."""
+    games, moves = report.load(DB, last)
     played = pd.to_datetime(games["played_at"], errors="coerce")
     week = (played - pd.to_timedelta(played.dt.weekday, unit="D")).dt.strftime("%Y-%m-%d")
     games["week"] = week.fillna("unknown")
     moves = moves.merge(games[["id", "week"]], left_on="game_id", right_on="id", how="left").drop(columns="id")
     weekly = report.summary(games[games["week"] != "unknown"], moves, ["week"]).sort_values("week", ignore_index=True)
 
-    findings, blunders, matched = patterns.find_patterns(patterns.load_rows(DB))
+    findings, blunders, matched = patterns.find_patterns(patterns.load_rows(DB, last))
     motifs = [
         {
             "motif": motif,
@@ -148,11 +150,13 @@ def load_stats(stamp: float) -> dict:
     quality = moves["classification"].value_counts().reindex(list(CLASSES), fill_value=0)
     with sqlite3.connect(DB) as conn:
         opponent_blunders = conn.execute(
-            "SELECT COUNT(*) FROM moves WHERE mine = 0 AND classification = 'Blunder'"
+            f"SELECT COUNT(*) FROM moves WHERE mine = 0 AND classification = 'Blunder'"
+            f" AND game_id IN ({report.RECENT_GAMES})",
+            (-1 if last is None else last,),
         ).fetchone()[0]
     return {
         "opponent_blunders": opponent_blunders,
-        "tables": report.build(DB),
+        "tables": report.build(DB, last),
         "weekly": weekly,
         "motifs": motifs,
         "blunders": blunders,
@@ -187,6 +191,11 @@ def nice_date(value: str | None, year: bool = True) -> str:
     except ValueError:
         return "unknown date"
     return f"{day.day} {day.strftime('%b %Y' if year else '%b')}"
+
+
+def date_span(first: str | None, last: str | None) -> str:
+    start, end = nice_date(first), nice_date(last)
+    return start if start == end else f"{start} to {end}"
 
 
 def nice_month(value: str) -> str:
@@ -736,8 +745,13 @@ def takeaways(stats: dict, games: pd.DataFrame) -> list[str]:
     return out
 
 
-def stats_tab(stats: dict, games: pd.DataFrame) -> None:
+def stats_tab(stats: dict, games: pd.DataFrame, total: int) -> None:
     tables = stats["tables"]
+    if len(games) < total:
+        note = f"These statistics cover only my **{len(games):,} most recent games** out of {total:,}."
+        if len(games) < SMALL_SAMPLE:
+            note += f" With fewer than {SMALL_SAMPLE} games the numbers swing a lot, so read them as a snapshot."
+        st.info(note + " Change this under *Games to analyse* in the sidebar.", icon=":material/filter_alt:")
     blunders = int(tables["by_color"]["blunders"].sum())
     results = games["my_result"].value_counts()
     wins, draws, losses = (int(results.get(k, 0)) for k in ("win", "draw", "loss"))
@@ -753,7 +767,7 @@ def stats_tab(stats: dict, games: pd.DataFrame) -> None:
         tiles[0],
         "Games analysed",
         f"{len(games):,}",
-        f"{nice_date(dates[0])} to {nice_date(dates[-1])}" if dates else "",
+        date_span(dates[0], dates[-1]) if dates else "",
     )
     tile(
         tiles[1],
@@ -833,6 +847,8 @@ def stats_tab(stats: dict, games: pd.DataFrame) -> None:
             trend_chart(trend, period, "blunders_per_game", "blunders per game (lower is better)", zero=True),
             width="stretch",
         )
+    else:
+        st.caption("These games do not span enough weeks to draw a trend; include more games to see one.")
     with st.expander("Numbers by month", expanded=len(trend) < 2):
         table(
             months.assign(month=months["month"].map(nice_month)),
@@ -920,7 +936,7 @@ def stats_tab(stats: dict, games: pd.DataFrame) -> None:
                 else f"Correlation between clock left and blundering: r = {r:+.2f} over "
                 f"{int(correlation['moves_with_clock']):,} moves (0 = no link, negative = more blunders with less time).",
             )
-            table(clock, ["clock_left", "moves", "blunders", "blunder_rate_pct"])
+            table(clock[clock["moves"] > 0], ["clock_left", "moves", "blunders", "blunder_rate_pct"])
 
     st.subheader("My 20 worst moves")
     st.caption(
@@ -978,10 +994,26 @@ def main() -> None:
             st.error(f"{DB} not found. Run `python fetch.py <username>` and `python analyze.py` first.")
         st.stop()
     stamp = DB.stat().st_mtime
-    games = load_games(stamp)
-    if games.empty:
+    everything = load_games(stamp)  # newest first
+    if everything.empty:
         st.error(f"{DB} has no analysed games yet. Run `python analyze.py`.")
         st.stop()
+    total = len(everything)
+
+    with st.sidebar:
+        st.header("Games to analyse")
+        choices = {f"All {total:,} games": None}
+        choices.update({f"My last {n}": n for n in PRESETS if n < total})
+        choices["Another number..."] = 0
+        picked = choices[st.selectbox("How many", list(choices), help="Counted back from my most recent game.")]
+        if picked == 0:
+            picked = int(
+                st.number_input("Most recent games", min_value=1, max_value=total, value=min(20, total), step=1)
+            )
+        last = None if picked is None or picked >= total else picked
+        games = everything if last is None else everything.head(last)
+        span = date_span(games["played_at"].iloc[-1], games["played_at"].iloc[0])
+        st.caption(f"Played {span}. Both tabs use only these games.")
 
     def label(i: int) -> str:
         g = games.loc[i]
@@ -990,6 +1022,7 @@ def main() -> None:
         return f"{nice_date(g['played_at'], year=False)} · {outcome} vs {g['opponent']}{accuracy}"
 
     with st.sidebar:
+        st.divider()
         st.header("Pick a game")
         outcome = st.segmented_control("Result", ["All", "Won", "Drew", "Lost"], default="All") or "All"
         shown = games
@@ -1013,7 +1046,7 @@ def main() -> None:
     with game_view:
         game_tab(game, load_moves(game["id"], stamp))
     with stats_view:
-        stats_tab(load_stats(stamp), games)
+        stats_tab(load_stats(stamp, last), games, total)
 
 
 main()

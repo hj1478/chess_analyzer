@@ -3,6 +3,7 @@
 
     python report.py                  # tables to the terminal, CSVs to data/reports/
     python report.py --db data/analysis.db --out data/reports
+    python report.py --last 50        # my 50 most recent games only
 
 All statistics are about MY moves. Phases: opening = moves 1-12, endgame =
 later positions with at most 6 queens/rooks/bishops/knights left on the board
@@ -47,6 +48,10 @@ TITLES = {
 console = Console()
 
 
+# The N most recently played games (bind N; -1 means all). app.py lists games in the same order.
+RECENT_GAMES = "SELECT id FROM games ORDER BY played_at DESC, id LIMIT ?"
+
+
 def phase_of(move_number: int, fen: str) -> str:
     if move_number <= OPENING_MOVES:
         return "opening"
@@ -54,16 +59,25 @@ def phase_of(move_number: int, fen: str) -> str:
     return "endgame" if pieces <= ENDGAME_PIECES else "middlegame"
 
 
-def load(db: Path | str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return (games, my moves joined with their game's columns)."""
+def load(db: Path | str, last: int | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return (games, my moves joined with their game's columns).
+
+    `last` keeps only that many of the most recently played games.
+    """
+    limit = (-1 if last is None else max(0, last),)  # LIMIT -1 is "no limit" in SQLite
     conn = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
     try:
         games = pd.read_sql_query(
             "SELECT id, url, my_color, my_result, score, played_at, time_control, time_class,"
-            " base_seconds, eco, opening, accuracy FROM games",
+            f" base_seconds, eco, opening, accuracy FROM games WHERE id IN ({RECENT_GAMES})",
             conn,
+            params=limit,
         )
-        moves = pd.read_sql_query("SELECT * FROM moves WHERE mine = 1 ORDER BY game_id, ply", conn)
+        moves = pd.read_sql_query(
+            f"SELECT * FROM moves WHERE mine = 1 AND game_id IN ({RECENT_GAMES}) ORDER BY game_id, ply",
+            conn,
+            params=limit,
+        )
     finally:
         conn.close()
 
@@ -75,9 +89,7 @@ def load(db: Path | str) -> tuple[pd.DataFrame, pd.DataFrame]:
     moves = moves.merge(games[keys], left_on="game_id", right_on="id", how="inner").drop(columns="id")
     moves["blunder"] = moves["classification"] == "Blunder"
     moves["phase"] = [phase_of(n, fen) for n, fen in zip(moves["move_number"], moves["fen"])]
-    moves["eval_drop"] = moves["eval_before"].clip(-EVAL_CAP, EVAL_CAP) - moves["eval_after"].clip(
-        -EVAL_CAP, EVAL_CAP
-    )
+    moves["eval_drop"] = moves["eval_before"].clip(-EVAL_CAP, EVAL_CAP) - moves["eval_after"].clip(-EVAL_CAP, EVAL_CAP)
     return games, moves
 
 
@@ -124,7 +136,15 @@ def phases(moves: pd.DataFrame) -> pd.DataFrame:
     out["blunder_rate_pct"] = 100 * out["blunders"] / out["moves"].where(out["moves"] > 0)
     total = out["blunders"].sum()
     out["share_of_blunders_pct"] = 100 * out["blunders"] / total if total else 0.0
-    order = ["moves", "blunders", "blunder_rate_pct", "share_of_blunders_pct", "mistakes", "inaccuracies", "avg_win_drop"]
+    order = [
+        "moves",
+        "blunders",
+        "blunder_rate_pct",
+        "share_of_blunders_pct",
+        "mistakes",
+        "inaccuracies",
+        "avg_win_drop",
+    ]
     return out[order].reset_index()
 
 
@@ -194,9 +214,9 @@ def clock_correlation(clocked: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def build(db: Path | str) -> dict[str, pd.DataFrame]:
-    """Every report table, keyed by name (also the CSV file name)."""
-    games, moves = load(db)
+def build(db: Path | str, last: int | None = None) -> dict[str, pd.DataFrame]:
+    """Every report table, keyed by name (also the CSV file name); `last` as in load()."""
+    games, moves = load(db, last)
     clocked = clocked_moves(moves)
     return {
         "by_time_control": summary(games, moves, ["time_class", "time_control"]).sort_values(
@@ -244,15 +264,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Report on data/analysis.db.")
     parser.add_argument("--db", type=Path, default=Path("data/analysis.db"))
     parser.add_argument("--out", type=Path, default=Path("data/reports"), help="directory for the CSV files")
+    parser.add_argument("--last", type=int, metavar="N", help="report on my N most recent games only")
     args = parser.parse_args(argv)
+    if args.last is not None and args.last < 1:
+        parser.error("--last must be at least 1")
 
     if not args.db.exists():
         console.print(f"[red]{args.db} not found.[/red] Run analyze.py first.")
         return 2
-    tables = build(args.db)
+    tables = build(args.db, args.last)
     if tables["by_color"].empty:
         console.print(f"[red]{args.db} has no analysed games yet.[/red]")
         return 1
+    console.print(f"{int(tables['by_color']['games'].sum())} game(s)" + (" (most recent only)" if args.last else ""))
 
     for name, table in tables.items():
         print_table(TITLES[name], table, decimals=2 if name == "time_trouble_correlation" else 1)

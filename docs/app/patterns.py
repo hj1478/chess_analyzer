@@ -3,6 +3,7 @@
 
     python patterns.py                # top 5 recurring mistakes
     python patterns.py --top 8 --examples 5 --include-mistakes
+    python patterns.py --last 50      # my 50 most recent games only
 
 Reads data/analysis.db. Every blunder gets at most one tactical motif, checked
 in the order of MOTIFS below, from the engine lines stored by analyze.py:
@@ -311,13 +312,16 @@ def rank(findings: list[Finding]) -> list[tuple[str, list[Finding]]]:
 # --------------------------------------------------------------------- CLI
 
 
-def load_rows(db: Path | str) -> list[dict]:
+def load_rows(db: Path | str, last: int | None = None) -> list[dict]:
+    """My moves, oldest game first; `last` keeps only that many of the most recently played games."""
     conn = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
             "SELECT m.*, g.url, g.chess960, g.my_result FROM moves m JOIN games g ON g.id = m.game_id"
-            " WHERE m.mine = 1 ORDER BY g.played_at, m.game_id, m.ply"
+            " WHERE m.mine = 1 AND g.id IN (SELECT id FROM games ORDER BY played_at DESC, id LIMIT ?)"
+            " ORDER BY g.played_at, m.game_id, m.ply",
+            (-1 if last is None else max(0, last),),  # LIMIT -1 is "no limit" in SQLite
         ).fetchall()
     finally:
         conn.close()
@@ -330,19 +334,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=5, help="how many motifs to list")
     parser.add_argument("--examples", type=int, default=3, help="example games per motif")
     parser.add_argument("--include-mistakes", action="store_true", help="look at mistakes as well as blunders")
+    parser.add_argument("--last", type=int, metavar="N", help="look at my N most recent games only")
     args = parser.parse_args(argv)
+    if args.last is not None and args.last < 1:
+        parser.error("--last must be at least 1")
 
     if not args.db.exists():
         console.print(f"[red]{args.db} not found.[/red] Run analyze.py first.")
         return 2
-    rows = load_rows(args.db)
+    rows = load_rows(args.db, args.last)
     findings, blunders, matched = find_patterns(rows, args.include_mistakes)
     ranked = rank(findings)
     if not ranked:
         console.print(f"No recurring motifs found in {blunders} blunder(s).")
         return 0
 
-    table = Table(title=f"Your top {min(args.top, len(ranked))} recurring mistakes", title_justify="left", title_style="bold")
+    table = Table(
+        title=f"Your top {min(args.top, len(ranked))} recurring mistakes", title_justify="left", title_style="bold"
+    )
     table.add_column("#", justify="right")
     table.add_column("mistake")
     table.add_column("times", justify="right")

@@ -3,6 +3,7 @@
 
     python analyze.py                 # settings from config.toml
     python analyze.py --depth 14 --workers 4 --max-games 50
+    python analyze.py --last 100      # only my 100 most recent games
     python analyze.py --reclassify    # apply changed thresholds, no engine needed
 
 Results go to SQLite (data/analysis.db), tables `games` and `moves`. A game is
@@ -173,7 +174,11 @@ def load_config(path: Path | str = "config.toml") -> Config:
         time=time,
         workers=int(raw.get("analysis", {}).get("workers", 0)),
         thresholds=Thresholds(
-            **{k: float(v) for k, v in raw.get("classification", {}).items() if k in ("inaccuracy", "mistake", "blunder")}
+            **{
+                k: float(v)
+                for k, v in raw.get("classification", {}).items()
+                if k in ("inaccuracy", "mistake", "blunder")
+            }
         ),
     )
 
@@ -570,9 +575,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, help="parallel games, one engine each")
     parser.add_argument("--max-games", type=int, help="analyse at most this many new games")
     parser.add_argument(
+        "--last", type=int, metavar="N", help="only look at my N most recent games in the PGN (skipping analysed ones)"
+    )
+    parser.add_argument(
         "--reclassify", action="store_true", help="only relabel stored moves with the config's thresholds (no engine)"
     )
     args = parser.parse_args(argv)
+    if args.last is not None and args.last < 1:
+        parser.error("--last must be at least 1")
 
     try:
         cfg = load_config(args.config)
@@ -612,21 +622,23 @@ def main(argv: list[str] | None = None) -> int:
     conn = connect(args.db)
     reclassify(conn, cfg.thresholds)  # keep earlier games consistent with the current thresholds
     done = {row[0] for row in conn.execute("SELECT id FROM games")}
-    tasks, seen = [], set()
-    already = not_mine = variants = 0
+    mine, seen = [], set()  # (played at, id, pgn) for every game of mine that can be analysed
+    not_mine = variants = 0
     for headers, text in split_pgn(args.pgn.read_text(encoding="utf-8")):
         gid = game_id(headers, text)
         if gid in seen:
             continue
         seen.add(gid)
-        if gid in done:
-            already += 1
-        elif my_color(headers, cfg.username) is None:
+        if gid not in done and my_color(headers, cfg.username) is None:
             not_mine += 1
-        elif headers.get("Variant", "Standard") not in ("Standard", "Chess960", "From Position"):
+        elif gid not in done and headers.get("Variant", "Standard") not in ("Standard", "Chess960", "From Position"):
             variants += 1
         else:
-            tasks.append((gid, text))
+            mine.append((played_at(headers) or "", gid, text))
+    if args.last is not None:
+        mine = sorted(mine, key=lambda game: game[0], reverse=True)[: args.last]
+    already = sum(1 for _, gid, _ in mine if gid in done)
+    tasks = [(gid, text) for _, gid, text in mine if gid not in done]
     if args.max_games is not None:
         tasks = tasks[: args.max_games]
 
@@ -634,9 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     limit = " and ".join(
         part for part in (cfg.depth and f"depth {cfg.depth}", cfg.time and f"{cfg.time}s per position") if part
     )
-    console.print(
-        f"{engine_name}: {limit}, {workers} worker(s) x {cfg.threads} thread(s), {cfg.hash_mb} MB hash each"
-    )
+    console.print(f"{engine_name}: {limit}, {workers} worker(s) x {cfg.threads} thread(s), {cfg.hash_mb} MB hash each")
     console.print(
         f"{len(tasks)} game(s) to analyse; skipped: {already} already analysed, "
         f"{not_mine} without {cfg.username}, {variants} variant"
@@ -685,7 +695,9 @@ def main(argv: list[str] | None = None) -> int:
         conn.close()
 
     analysed = len(accuracies) if interrupted else len(tasks) - len(failures)
-    console.print(f"Analysed {analysed} game(s) into {args.db}" + (" (interrupted; rerun to continue)" if interrupted else ""))
+    console.print(
+        f"Analysed {analysed} game(s) into {args.db}" + (" (interrupted; rerun to continue)" if interrupted else "")
+    )
     if accuracies:
         console.print(f"Average accuracy: {sum(accuracies) / len(accuracies):.1f}%")
     if failures:
