@@ -828,7 +828,7 @@ def how_often(count: int, games: int) -> str:
     if count >= games:
         return f"about {count / games:.1f} times a game"
     every = round(games / count)
-    return "about every other game" if every == 2 else f"about once every {every} games"
+    return {1: "almost once a game", 2: "about every other game"}.get(every, f"about once every {every} games")
 
 
 def clear_gap(a_hits: float, a_n: int, b_hits: float, b_n: int) -> bool:
