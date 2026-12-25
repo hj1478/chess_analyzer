@@ -26,6 +26,7 @@ import pandas as pd
 import streamlit as st
 
 import analyze
+import lessons
 import patterns
 import report
 
@@ -134,7 +135,8 @@ def load_games(stamp: float) -> pd.DataFrame:
         return pd.read_sql_query(
             "SELECT id, url, white, black, my_color, opponent, my_rating, opponent_rating, result, my_result,"
             " played_at, time_control, time_class, eco, opening, chess960, plies, accuracy, opponent_accuracy,"
-            " engine, depth, time_limit FROM games ORDER BY played_at DESC, id",
+            " engine, depth, time_limit, (SELECT COUNT(*) FROM moves WHERE game_id = games.id AND mine = 1"
+            " AND classification = 'Blunder') AS blunders FROM games ORDER BY played_at DESC, id",
             conn,
         )
 
@@ -151,12 +153,6 @@ def load_moves(game_id: str, stamp: float) -> list[dict]:
 def load_stats(stamp: float, last: int | None) -> dict:
     """Everything the statistics tab shows, for my `last` most recent games (None = all)."""
     games, moves = report.load(DB, last)
-    played = pd.to_datetime(games["played_at"], errors="coerce")
-    week = (played - pd.to_timedelta(played.dt.weekday, unit="D")).dt.strftime("%Y-%m-%d")
-    games["week"] = week.fillna("unknown")
-    moves = moves.merge(games[["id", "week"]], left_on="game_id", right_on="id", how="left").drop(columns="id")
-    weekly = report.summary(games[games["week"] != "unknown"], moves, ["week"]).sort_values("week", ignore_index=True)
-
     findings, blunders, matched = patterns.find_patterns(patterns.load_rows(DB, last))
     motifs = [
         {
@@ -184,22 +180,6 @@ def load_stats(stamp: float, last: int | None) -> dict:
     costs = cost.value_counts().reindex(COSTS, fill_value=0).rename_axis("cost").reset_index(name="blunders")
     costs["cost"] = costs["cost"].astype(str)
 
-    # Older half against newer half; "noise" is the standard error of the accuracy gap.
-    progress = None
-    dated = games.dropna(subset=["played_at", "accuracy"]).sort_values("played_at")
-    half = len(dated) // 2
-    if half >= 15:
-        per_game = moves.groupby("game_id")["blunder"].sum()
-        early, late = dated.iloc[:half], dated.iloc[half:]
-        progress = {
-            "early_games": len(early),
-            "late_games": len(late),
-            "early_accuracy": float(early["accuracy"].mean()),
-            "late_accuracy": float(late["accuracy"].mean()),
-            "early_blunders": float(per_game.reindex(early["id"], fill_value=0).mean()),
-            "late_blunders": float(per_game.reindex(late["id"], fill_value=0).mean()),
-            "noise": float(math.sqrt(early["accuracy"].var() / len(early) + late["accuracy"].var() / len(late))),
-        }
     with sqlite3.connect(DB) as conn:
         opponent_blunders = conn.execute(
             f"SELECT COUNT(*) FROM moves WHERE mine = 0 AND classification = 'Blunder'"
@@ -212,14 +192,27 @@ def load_stats(stamp: float, last: int | None) -> dict:
         "by_colour": results(["my_color"]),
         "openings": openings,
         "costs": costs,
-        "progress": progress,
         "tables": report.build(DB, last),
-        "weekly": weekly,
         "motifs": motifs,
         "blunders": blunders,
         "matched": matched,
         "quality": {name: int(count) for name, count in quality.items()},
     }
+
+
+@st.cache_data(show_spinner="Preparing your lessons...")
+def load_lessons(stamp: float, last: int | None) -> tuple[list, list]:
+    """(tactical lessons, repeated opening slips) from my `last` most recent games (None = all)."""
+    rows = patterns.load_rows(DB, last)
+    ids = list(dict.fromkeys(row["game_id"] for row in rows))  # oldest game first
+    sans: dict[str, list[str]] = {}
+    with sqlite3.connect(DB) as conn:
+        for game_id, san in conn.execute(
+            f"SELECT game_id, san FROM moves WHERE game_id IN ({report.RECENT_GAMES}) ORDER BY game_id, ply",
+            (-1 if last is None else last,),
+        ):
+            sans.setdefault(game_id, []).append(san)
+    return lessons.tactical_lessons(rows, ids), lessons.opening_slips(rows, sans)
 
 
 def reanalyze(game: pd.Series, depth: int) -> None:
@@ -260,10 +253,6 @@ def nice_month(value: str) -> str:
         return datetime.strptime(value, "%Y-%m").strftime("%b %Y")
     except ValueError:
         return value
-
-
-def nice_week(value: str) -> str:
-    return nice_date(value, year=False)
 
 
 def nice_time_control(tc: str | None) -> str:
@@ -386,26 +375,77 @@ def bar_chart(
     return base(bars + labels, height=alt.Step(36))
 
 
-def trend_chart(data: pd.DataFrame, period: str, value: str, title: str, zero: bool) -> alt.Chart:
-    low, high = float(data[value].min()), float(data[value].max())
-    domain = [0, max(high * 1.15, 1)] if zero else [max(0, low - 5), min(100, high + 5)]
-    data = data.assign(label=data[period].map(nice_week if period == "week" else nice_month))
-    x = alt.X(
-        "label:O", sort=list(data["label"]), title=None, axis=alt.Axis(labelAngle=0, grid=False, labelOverlap=True)
+def trend_chart(values: list[float], dates: list[str], title: str, fmt: str = ".0f") -> alt.Chart:
+    """A moving average and the straight trendline through every game, oldest to newest."""
+    window = lessons.average_window(len(values))
+    line = lessons.trend(values)
+    names = [f"average of {window} games", "trendline"]
+    data = pd.DataFrame(
+        {
+            "game": range(1, len(values) + 1),
+            "average": lessons.moving_average(values, window),
+            "date": [nice_date(d) for d in dates],
+        }
+    ).dropna(subset=["average"])
+    ends = pd.DataFrame({"game": [1, len(values)], "value": [line.start, line.end]})
+    low = min(data["average"].min(), line.start, line.end)
+    high = max(data["average"].max(), line.start, line.end)
+    pad = max((high - low) * 0.15, 0.2)
+    x = alt.X("game:Q", title="your games, oldest to newest", axis=alt.Axis(grid=False, tickCount=6))
+    scale = alt.Scale(domain=[max(0, low - pad), high + pad], nice=True, zero=False)
+    color = alt.Color(
+        "series:N",
+        scale=alt.Scale(domain=names, range=[SERIES[0], SERIES[1]]),
+        title=None,
+        legend=alt.Legend(orient="top", symbolStrokeWidth=3),
     )
-    y = alt.Y(f"{value}:Q", title=title, scale=alt.Scale(domain=domain, nice=True), axis=alt.Axis(tickCount=5))
+    y = alt.Y("average:Q", title=title, scale=scale, axis=alt.Axis(tickCount=5))
     tip = [
-        alt.Tooltip("label:O", title=f"{period} of" if period == "week" else period),
-        alt.Tooltip(f"{value}:Q", format=".1f", title=title),
-        alt.Tooltip("games:Q", title="games"),
+        alt.Tooltip("date:N", title="up to"),
+        alt.Tooltip("average:Q", title=names[0], format=".1f"),
+        alt.Tooltip("game:Q", title="game"),
     ]
-    line = alt.Chart(data).mark_line(strokeWidth=2, color=SERIES[0]).encode(x=x, y=y)
-    points = (
-        alt.Chart(data)
-        .mark_point(size=90, filled=True, opacity=1, color=SERIES[0], stroke=SURFACE, strokeWidth=2)
-        .encode(x=x, y=y, tooltip=tip)
+    average = alt.Chart(data.assign(series=names[0]))
+    straight = alt.Chart(ends.assign(series=names[1]))
+    y_end = alt.Y("value:Q", scale=scale)
+    chart = alt.layer(
+        average.mark_line(strokeWidth=1.5, opacity=0.75).encode(x=x, y=y, color=color),
+        straight.mark_line(strokeWidth=3).encode(x=x, y=y_end, color=color),
+        straight.transform_filter("datum.game == 1")
+        .mark_text(dy=-12, align="left", fontSize=13, fontWeight="bold", color=INK)
+        .encode(x=x, y=y_end, text=alt.Text("value:Q", format=fmt)),
+        straight.transform_filter("datum.game > 1")
+        .mark_text(dy=-12, align="right", fontSize=13, fontWeight="bold", color=INK)
+        .encode(x=x, y=y_end, text=alt.Text("value:Q", format=fmt)),
+        average.mark_point(size=80, opacity=0).encode(x=x, y=y, tooltip=tip),
     )
-    return base(line + points, height=220)
+    return base(chart, height=250)
+
+
+def rating_chart(games: pd.DataFrame) -> alt.Chart:
+    """My chess.com rating after each game, one line per game type. `games` is oldest first."""
+    kinds = [kind for kind in ("blitz", "rapid", "bullet") if kind in set(games["time_class"])]
+    data = games.assign(day=pd.to_datetime(games["played_at"]))
+    chart = (
+        alt.Chart(data)
+        .mark_line(strokeWidth=2)
+        .encode(
+            x=alt.X("day:T", title=None, axis=alt.Axis(grid=False, format="%-d %b", tickCount=6)),
+            y=alt.Y("my_rating:Q", title="rating", scale=alt.Scale(zero=False, nice=True), axis=alt.Axis(tickCount=5)),
+            color=alt.Color(
+                "time_class:N",
+                scale=alt.Scale(domain=kinds, range=SERIES[: len(kinds)]),
+                title=None,
+                legend=alt.Legend(orient="top", symbolStrokeWidth=3),
+            ),
+            tooltip=[
+                alt.Tooltip("day:T", title="date", format="%-d %b %Y"),
+                alt.Tooltip("time_class:N", title="type"),
+                alt.Tooltip("my_rating:Q", title="rating"),
+            ],
+        )
+    )
+    return base(chart, height=250)
 
 
 def win_chart(moves: list[dict], ply: int) -> alt.Chart:
@@ -539,7 +579,52 @@ def describe(row: dict, verb: str) -> str:
     return text
 
 
-def game_tab(game: pd.Series, moves: list[dict]) -> None:
+def game_verdict(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
+    """How this game's accuracy compares with my usual, what cost the most, and what to learn from it."""
+    if pd.isna(game["accuracy"]):
+        return
+    others = list(games.loc[games["id"] != game["id"], "accuracy"].dropna())
+    if len(others) >= 10:
+        beats = lessons.better_than(game["accuracy"], others)
+        usual = sum(others) / len(others)
+        verdict = (
+            "One of your best games"
+            if beats >= 80
+            else "Better than usual for you"
+            if beats >= 60
+            else "A typical game for you"
+            if beats > 40
+            else "Weaker than usual for you"
+            if beats > 20
+            else "One of your weaker games"
+        )
+        answer(
+            f"**{verdict}.** Your accuracy was {game['accuracy']:.0f}; your average is {usual:.0f}. "
+            f"You played more accurately here than in {beats:.0f}% of your other games."
+        )
+    costly = sorted((m for m in moves if m["mine"] and m["win_drop"] >= T.mistake), key=lambda m: -m["win_drop"])[:3]
+    if not costly:
+        st.markdown("You made no mistakes or blunders in this game.")
+        return
+    with st.container(border=True):
+        st.markdown("**What cost you most**")
+        themes = []
+        for row in costly:
+            tagged = patterns.tag_move({**row, "chess960": game["chess960"], "force": True})
+            if tagged and tagged[0] not in themes:
+                themes.append(tagged[0])
+            text, button = st.columns([5, 1], vertical_alignment="center")
+            reason = f" ({patterns.MOTIFS[tagged[0]].lower()}: {tagged[1]})" if tagged else ""
+            text.markdown(
+                f"**{move_label(row)}{CLASSES[row['classification']][2]}** took your chance of winning from "
+                f"{row['win_before']:.0f}% to {row['win_after']:.0f}%{reason}. Better was **{row['best_move_san']}**."
+            )
+            button.button("Show me", key=f"show_{game['id']}_{row['ply']}", on_click=go_to, args=(row["ply"] - 1,))
+        if themes:
+            st.markdown(f"**Lesson from this game:** {MOTIF_TIP[themes[0]]}")
+
+
+def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
     last = len(moves)
     if st.session_state.get("game_id") != game["id"]:
         st.session_state.game_id = game["id"]
@@ -564,6 +649,8 @@ def game_tab(game: pd.Series, moves: list[dict]) -> None:
     quality_col.markdown(
         f'<div class="ca-muted" style="margin-bottom:4px">Your moves in this game</div>{counts}', unsafe_allow_html=True
     )
+
+    game_verdict(game, moves, games)
 
     board, engine_view = position(moves, ply, bool(game["chess960"]))
     played = moves[ply - 1] if ply else None
@@ -813,23 +900,54 @@ def clock_answer(clock: pd.DataFrame) -> str | None:
     )
 
 
-def progress_answer(progress: dict | None) -> str | None:
-    """Compare the older half of the games with the newer half, allowing for normal variation."""
-    if not progress:
+RATING_STEP = 50  # rating points that count as a real move; smaller swings are everyday noise
+
+
+def rating_moves(games: pd.DataFrame) -> list[tuple[str, float, float]]:
+    """(game type, rating at the start, rating now) for every type with enough games. `games` is oldest first."""
+    out = []
+    for kind, group in games.dropna(subset=["my_rating"]).groupby("time_class", sort=False):
+        change = lessons.rating_change(list(group["my_rating"]))
+        if change:
+            out.append((kind, *change))
+    return out
+
+
+def progress_answer(games: pd.DataFrame) -> str | None:
+    """Am I improving? Ratings first, because accuracy alone ignores how strong the opponents were."""
+    games = games.dropna(subset=["accuracy"]).sort_values("played_at")
+    line = lessons.trend(list(games["accuracy"]))
+    moves = rating_moves(games)
+    if line is None:
         return None
-    change = progress["late_accuracy"] - progress["early_accuracy"]
-    numbers = (
-        f"your accuracy was {progress['early_accuracy']:.1f} in your older {progress['early_games']} games and "
-        f"{progress['late_accuracy']:.1f} in your newer {progress['late_games']}; blunders per game went from "
-        f"{progress['early_blunders']:.1f} to {progress['late_blunders']:.1f}"
-    )
-    if abs(change) < 2 * progress["noise"]:
-        return (
-            f"**No clear change.** {numbers[0].upper()}{numbers[1:]}. "
-            "A gap that small is what you get by chance from one batch of games to the next."
+    gained = [m for m in moves if m[2] - m[1] >= RATING_STEP]
+    lost = [m for m in moves if m[1] - m[2] >= RATING_STEP]
+    listed = " and ".join(f"{kind} from about {a:.0f} to {b:.0f}" for kind, a, b in gained or lost)
+    if not line.clear:
+        accuracy = f"your accuracy has held steady at about {games['accuracy'].mean():.0f}"
+    else:
+        accuracy = f"your accuracy has gone {'up' if line.per_100 > 0 else 'down'}, from about {line.start:.0f} to {line.end:.0f}"
+    foes = lessons.rating_change(list(games["opponent_rating"].dropna()), max(10, len(games) // 10))
+    tougher = foes is not None and foes[1] - foes[0] >= RATING_STEP
+    against = f" Your opponents went from about {foes[0]:.0f} to {foes[1]:.0f} in rating" if tougher else ""
+    if gained and not lost:
+        text = f"**Yes, by rating:** {listed}. Meanwhile {accuracy}."
+        if tougher and (not line.clear or line.per_100 < 0):
+            return text + against + ", and better opponents make accurate play harder, so read the two together."
+        return text + (against + "." if against else "")
+    if lost and not gained:
+        return f"**Not lately:** your rating fell in {listed}. Meanwhile {accuracy}." + (
+            against + "." if against else ""
         )
-    verdict = "Yes, you are playing better" if change > 0 else "No, you are playing worse"
-    return f"**{verdict}:** {numbers}. That is more than chance usually gives."
+    if gained and lost:
+        fell = " and ".join(kind for kind, _, _ in lost)
+        return f"**Mixed:** your rating rose in {listed}, but fell in {fell}. Meanwhile {accuracy}."
+    if line.clear:
+        verdict = "Yes" if line.per_100 > 0 else "Not lately"
+        return f"**{verdict}:** {accuracy}, more than chance usually gives." + (
+            " Your rating has not moved much." if moves else ""
+        )
+    return f"**No clear change:** {accuracy}" + (", and your rating has not moved much either." if moves else ".")
 
 
 def suits_answer(by_type: pd.DataFrame, by_colour: pd.DataFrame) -> str:
@@ -902,13 +1020,13 @@ def short_version(stats: dict, games: pd.DataFrame, wins: int, scored: int) -> l
             f"Your most common error is **{patterns.MOTIFS[top['motif']].lower()}**: {times(top['count'])}, "
             f"{how_often(top['count'], len(games))}. {MOTIF_TIP[top['motif']]}"
         )
-    for sentence in (
-        phase_answer(tables["phases"]),
-        clock_answer(tables["time_trouble_seconds"]),
-        progress_answer(stats["progress"]),
+    for question, sentence in (
+        ("", phase_answer(tables["phases"])),
+        ("Is the clock to blame? ", clock_answer(tables["time_trouble_seconds"])),
+        ("Are you improving? ", progress_answer(games)),
     ):
         if sentence:
-            out.append(sentence)
+            out.append(question + sentence)
     return out
 
 
@@ -968,7 +1086,7 @@ def stats_tab(stats: dict, games: pd.DataFrame, total: int) -> None:
         share = 100 * stats["matched"] / max(stats["blunders"], 1)
         st.caption(
             f"Your blunders, sorted into common patterns. About {share:.0f}% of them fit a pattern below; "
-            "the rest are quieter errors this check cannot name."
+            "the rest are quieter errors this check cannot name. Practise them in the *Your lessons* tab."
         )
         most = motifs[0]["count"]
         for rank, item in enumerate(motifs, 1):
@@ -1097,31 +1215,6 @@ def stats_tab(stats: dict, games: pd.DataFrame, total: int) -> None:
         with st.expander("Show the numbers"):
             table(clock, ["clock_left", "moves", "blunders", "blunder_rate_pct"])
 
-    # ---- progress
-    st.subheader("Are you improving?")
-    weekly, months = stats["weekly"], tables["by_month"]
-    use_weeks = 3 <= len(weekly) <= 30
-    trend, period = (weekly, "week") if use_weeks else (months, "month")
-    text = progress_answer(stats["progress"])
-    if text:
-        answer(text)
-    if len(trend) >= 2:
-        left, right = st.columns(2)
-        left.markdown("**Accuracy** (higher is better)")
-        left.altair_chart(trend_chart(trend, period, "accuracy", "accuracy", zero=False), width="stretch")
-        right.markdown("**Blunders per game** (lower is better)")
-        right.altair_chart(
-            trend_chart(trend, period, "blunders_per_game", "blunders per game", zero=True), width="stretch"
-        )
-        st.caption(
-            ("Each point is one week, labelled by its Monday." if use_weeks else "Each point is one month.")
-            + " Points with few games behind them (hover to check) jump around."
-        )
-    elif not text:
-        st.caption("Not enough games over a long enough time to show a trend. Include more games to see one.")
-    with st.expander("Show the numbers by month"):
-        table(months.assign(month=months["month"].map(nice_month)), ["month", "games", "accuracy", "blunders_per_game"])
-
     # ---- what suits you
     st.subheader("What suits you?")
     by_type, by_colour = stats["by_type"], stats["by_colour"]
@@ -1183,6 +1276,269 @@ def stats_tab(stats: dict, games: pd.DataFrame, total: int) -> None:
         )
 
 
+# ---------------------------------------------------------------- progress
+
+
+def progress_tab(games: pd.DataFrame) -> None:
+    st.subheader("Are you improving?")
+    games = games.dropna(subset=["accuracy", "played_at"]).sort_values("played_at")  # oldest first
+    kinds = [kind for kind, n in games["time_class"].value_counts().items() if n >= lessons.MIN_TREND_GAMES]
+    if len(kinds) > 1:
+        picked = st.segmented_control("Game type", ["All", *kinds], default="All", key="trend_kind") or "All"
+        if picked != "All":
+            games = games[games["time_class"] == picked]
+    accuracy = list(games["accuracy"])
+    line = lessons.trend(accuracy)
+    if line is None:
+        st.info(f"A trendline needs at least {lessons.MIN_TREND_GAMES} games. Include more games in the sidebar.")
+    else:
+        answer(progress_answer(games))
+        dates = list(games["played_at"])
+        errors = [float(n) for n in games["blunders"]]
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Accuracy** (higher is better)")
+            st.altair_chart(trend_chart(accuracy, dates, "accuracy"), width="stretch")
+            st.caption(trend_words(line, "accuracy", "points", higher_is_better=True))
+        with right:
+            st.markdown("**Blunders per game** (lower is better)")
+            st.altair_chart(trend_chart(errors, dates, "blunders per game", ".1f"), width="stretch")
+            st.caption(trend_words(lessons.trend(errors), "blunders per game", "", higher_is_better=False))
+        rated = games.dropna(subset=["my_rating"])
+        rated = rated[rated.groupby("time_class")["id"].transform("size") >= lessons.MIN_TREND_GAMES]
+        if not rated.empty:
+            st.markdown("**Your chess.com rating** (higher is better)")
+            st.altair_chart(rating_chart(rated), width="stretch")
+        st.caption(
+            "The trendline is the straight line that best fits every single game. The thinner line averages your most "
+            "recent games at each point, so you can see good and bad spells."
+        )
+
+    st.subheader("How accurate are your games?")
+    bands = pd.DataFrame(lessons.accuracy_bands([(a, r == "win") for a, r in zip(accuracy, games["my_result"])]))
+    bands = bands[bands["games"] > 0]
+    if bands.empty:
+        return
+    solid = bands[bands["games"] >= 10]
+    if len(solid) >= 2:
+        low, high = solid.iloc[0], solid.iloc[-1]
+        answer(
+            f"Your average is **{games['accuracy'].mean():.0f}**. You won {high['won_pct']:.0f}% of your games with "
+            f"accuracy {high['band']}, but only {low['won_pct']:.0f}% of those {'' if low['band'].startswith('under') else 'at '}"
+            f"{low['band']}."
+        )
+    left, right = st.columns(2)
+    order = list(bands["band"])
+    names = {"band": "accuracy", "games": "games", "won": "won", "won_pct": "games won %"}
+    left.markdown("**How many games you play at each accuracy**")
+    left.altair_chart(bar_chart(bands, "band", "games", "number of games", order, names, ".0f"), width="stretch")
+    right.markdown("**How often you win at each accuracy**")
+    right.altair_chart(bar_chart(bands, "band", "won_pct", "% of games won", order, names, ".0f"), width="stretch")
+    st.caption(
+        "Accuracy also depends on your opponent: weak replies make good moves easier to find, so part of this link "
+        "comes from easier games."
+    )
+    with st.expander("Show the numbers by month"):
+        months = (
+            games.assign(month=games["played_at"].str[:7])
+            .groupby("month")
+            .agg(games=("id", "size"), accuracy=("accuracy", "mean"), blunders_per_game=("blunders", "mean"))
+            .reset_index()
+        )
+        table(months.assign(month=months["month"].map(nice_month)), ["month", "games", "accuracy", "blunders_per_game"])
+
+
+def trend_words(line: lessons.Trend, what: str, unit: str, higher_is_better: bool) -> str:
+    """One sentence saying what a trendline shows."""
+    if not line.clear:
+        return f"No clear trend in {what}: the slope is small enough to be chance."
+    good = (line.per_100 > 0) == higher_is_better
+    amount = f"{abs(line.per_100):.1f} {unit}".strip() if unit else f"{abs(line.per_100):.2f}"
+    return (
+        f"{'Getting better' if good else 'Getting worse'}: {'up' if line.per_100 > 0 else 'down'} about {amount} "
+        "for every 100 games."
+    )
+
+
+# ----------------------------------------------------------------- lessons
+
+
+def turn_page(key: str, step: int, total: int) -> None:
+    st.session_state[key] = (st.session_state.get(key, 0) + step) % total
+
+
+def practice(key: str, items: list[tuple[str, lessons.Exercise]]) -> None:
+    """One position at a time from my own games: pick a move, then see the answer."""
+    page = f"practice_{key}"
+    index = min(st.session_state.get(page, 0), len(items) - 1)
+    intro, ex = items[index]
+    choices = lessons.legal_choices(ex.fen, ex.chess960)
+    board_col, side_col = st.columns([5, 6], gap="large")
+    with side_col:
+        st.markdown(f"**Position {index + 1} of {len(items)}: you are {ex.color}, and it is your move**")
+        st.markdown(intro)
+        guess = st.selectbox(
+            "What would you play?",
+            list(choices),
+            index=None,
+            format_func=lambda san: f"{choices[san]} ({san})",
+            placeholder="Choose a move",
+            key=f"guess_{key}_{ex.fen}",
+        )
+        verdict = lessons.check_guess(ex, guess) if guess else None
+        if verdict == "best":
+            st.success(f"Yes, {guess} is the engine's choice too.", icon=":material/check_circle:")
+        elif verdict == "mate":
+            st.success(f"{guess} is checkmate. That wins on the spot.", icon=":material/check_circle:")
+        elif verdict == "played":
+            st.warning(f"{guess} is what you played in the game. Look for something better.", icon=":material/replay:")
+        elif verdict == "other":
+            st.info(
+                f"{guess} is not the engine's first choice. It may still be playable; compare it with the answer.",
+                icon=":material/help:",
+            )
+        shown = st.toggle("Show the answer", key=f"answer_{key}_{ex.fen}") or verdict in ("best", "mate")
+        if shown:
+            st.markdown(f"**Best: {ex.best}** (blue arrow). {choices.get(ex.best, '')}.")
+            happened = f"In the game you played **{ex.move_label} {ex.played}**"
+            if ex.win_before - ex.win_after >= 1:
+                happened += f", and your chance of winning went from {ex.win_before:.0f}% to {ex.win_after:.0f}%"
+            if ex.detail:
+                happened += f": {ex.detail}"
+            st.markdown(happened + ".")
+        source = f"From your game on {nice_date(ex.played_at)}"
+        st.caption(f"[{source}]({ex.url})" if ex.url else source)
+        if len(items) > 1:
+            back, forward = st.columns(2)
+            back.button(
+                "Previous position", key=f"back_{key}", on_click=turn_page, args=(page, -1, len(items)), width="stretch"
+            )
+            forward.button(
+                "Next position",
+                key=f"next_{key}",
+                on_click=turn_page,
+                args=(page, 1, len(items)),
+                width="stretch",
+                type="primary",
+            )
+    arrows = []
+    if shown:
+        best = chess.Move.from_uci(ex.best_uci)
+        arrows.append(chess.svg.Arrow(best.from_square, best.to_square, color=SERIES[0] + "d0"))
+    svg = chess.svg.board(
+        chess.Board(ex.fen, chess960=ex.chess960),
+        orientation=chess.WHITE if ex.color == "white" else chess.BLACK,
+        arrows=arrows,
+        colors=BOARD_COLORS,
+        size=440,
+    )
+    image = base64.b64encode(svg.encode()).decode()
+    board_col.markdown(
+        f'<img src="data:image/svg+xml;base64,{image}" alt="practice position" style="width:100%;max-width:440px">',
+        unsafe_allow_html=True,
+    )
+
+
+def tactical_lesson(lesson: lessons.Lesson, games: int) -> None:
+    often = f"This happened **{times(lesson.count)}** in {games:,} games, {how_often(lesson.count, games)}."
+    if lesson.trend and lesson.trend.clear:
+        often += f" It is happening **{'more' if lesson.trend.per_100 > 0 else 'less'} often** as you play more games."
+    elif lesson.trend:
+        often += " It is not clearly getting more or less common."
+    answer(often)
+    st.markdown(lesson.text.idea)
+    st.markdown("**Your routine**\n" + "\n".join(f"{i}. {step}" for i, step in enumerate(lesson.text.steps, 1)))
+    if lesson.note:
+        st.markdown(lesson.note)
+    if lesson.recent >= 4 and games > lesson.recent_games:
+        goal = math.floor(lesson.recent * 0.75)
+        st.markdown(
+            f"**Your target:** {lesson.recent} times in your last {lesson.recent_games} games. "
+            f"Aim for {goal} or fewer in the next {lesson.recent_games}."
+        )
+    if lesson.exercises:
+        st.markdown("#### Practise on your own games")
+        practice(
+            lesson.motif,
+            [
+                (
+                    "You had a forced checkmate here and missed it. Can you find it?"
+                    if lesson.motif == "missed_mate"
+                    else "Your move here was a blunder. Can you find a better one?",
+                    ex,
+                )
+                for ex in lesson.exercises
+            ],
+        )
+
+
+def opening_lesson(slips: list[lessons.OpeningSlip]) -> None:
+    worst = slips[0]
+    answer(
+        f"You keep making the same early mistakes. The costliest: after <i>{worst.line}</i> you have played "
+        f"**{worst.exercise.played}** {times(worst.times)}, losing about {worst.average_cost:.0f} points of winning "
+        f"chance each time."
+    )
+    st.markdown(
+        "These are positions you reach again and again, so learning one better move for each pays off quickly. "
+        "Learn the move, then play it the next time the position comes up."
+    )
+    st.markdown("#### Practise on your own games")
+    practice(
+        "opening",
+        [
+            (
+                f"The game so far: *{slip.line}*. You have had this position {times(slip.seen)} and made the same "
+                f"mistake {times(slip.times)}. What is better?",
+                slip.exercise,
+            )
+            for slip in slips
+        ],
+    )
+    with st.expander("Show all of them with the answers"):
+        shown = pd.DataFrame(
+            {
+                "After": [s.line for s in slips],
+                "You played": [s.exercise.played for s in slips],
+                "Better is": [s.exercise.best for s in slips],
+                "Times": [s.times for s in slips],
+                "Out of": [s.seen for s in slips],
+                "Last time": [nice_date(s.last_played) for s in slips],
+            }
+        )
+        st.dataframe(
+            shown,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "After": st.column_config.TextColumn("After", width="large"),
+                "Out of": st.column_config.NumberColumn("Out of", help="How often you have had this position."),
+            },
+        )
+
+
+@st.fragment
+def lessons_tab(plan: list[lessons.Lesson], slips: list[lessons.OpeningSlip], games: int) -> None:
+    st.subheader("Your lessons")
+    entries = {f"{i}. {lesson.text.title}": lesson for i, lesson in enumerate(plan, 1)}
+    if slips:
+        entries[f"{len(entries) + 1}. Fix your repeat opening mistakes"] = None
+    if not entries:
+        st.info("No mistake repeats often enough in these games to make a lesson. Include more games in the sidebar.")
+        return
+    st.caption(
+        "Built from the mistakes in your own games. The first ones have cost you the most, so start with lesson 1 "
+        "and work on one at a time."
+    )
+    names = list(entries)
+    picked = st.pills("Lesson", names, default=names[0], label_visibility="collapsed") or names[0]
+    st.markdown(f"### {picked}")
+    if entries[picked] is None:
+        opening_lesson(slips)
+    else:
+        tactical_lesson(entries[picked], games)
+
+
 # -------------------------------------------------------------------- page
 
 
@@ -1214,7 +1570,7 @@ def main() -> None:
         last = None if picked is None or picked >= total else picked
         games = everything if last is None else everything.head(last)
         span = date_span(games["played_at"].iloc[-1], games["played_at"].iloc[0])
-        st.caption(f"Played {span}. Both tabs use only these games.")
+        st.caption(f"Played {span}. Every tab uses only these games.")
 
     def label(i: int) -> str:
         g = games.loc[i]
@@ -1243,9 +1599,15 @@ def main() -> None:
         st.caption(f"{len(shown):,} of {len(games):,} games. The percentage is your accuracy.")
     game = games.loc[index]
 
-    game_view, stats_view = st.tabs(["Game review", "Your statistics"])
+    game_view, progress_view, lessons_view, stats_view = st.tabs(
+        ["Game review", "Your progress", "Your lessons", "Your statistics"]
+    )
     with game_view:
-        game_tab(game, load_moves(game["id"], stamp))
+        game_tab(game, load_moves(game["id"], stamp), games)
+    with progress_view:
+        progress_tab(games)
+    with lessons_view:
+        lessons_tab(*load_lessons(stamp, last), len(games))
     with stats_view:
         stats_tab(load_stats(stamp, last), games, total)
 

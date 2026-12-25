@@ -191,3 +191,16 @@ def test_lost_endgame_is_counted_once_per_game():
     assert "drawn" in findings[0].detail
     assert (blunders, matched) == (0, 0)
     assert find_patterns([{**r, "my_result": "win"} for r in rows])[0] == []
+
+
+def test_even_trade_is_not_a_hung_piece():
+    # Bxc6 takes a knight and bxc6 takes the bishop back: nothing was hung.
+    fen = "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4"
+    tagged = tag_move(row(fen, "Bxc6", refutation="bxc6"))
+    assert tagged is None or tagged[0] != "hung_piece"
+
+
+def test_giving_a_piece_for_a_pawn_is_a_hung_piece():
+    # Nxe5 wins a pawn, but the knight on c6 takes back.
+    fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    assert tag_move(row(fen, "Nxe5", refutation="Nxe5"))[0] == "hung_piece"

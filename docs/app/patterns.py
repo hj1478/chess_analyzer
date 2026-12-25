@@ -192,6 +192,7 @@ class Finding:
     color: str
     san: str
     win_drop: float
+    ply: int = 0
 
     @property
     def move_label(self) -> str:
@@ -250,7 +251,14 @@ def tag_move(row: dict) -> tuple[str, str] | None:
     after = before.copy(stack=False)
     after.push(played)
 
-    punished = _tactic(after, parse_line(after, row["refutation_line"]))
+    reply = parse_line(after, row["refutation_line"])
+    punished = _tactic(after, reply)
+    if punished and before.is_capture(played) and reply[0].to_square == played.to_square:
+        # They took back on the square where I had just captured: only a real loss
+        # if I gave up more there than I took.
+        taken = before.piece_type_at(played.to_square) or chess.PAWN  # empty square: en passant
+        if material_won(after, reply) - VALUES[taken] < MIN_MATERIAL:
+            punished = None
     if punished:
         kind, text = punished
         return {"capture": "hung_piece", "fork": "allowed_fork", "pin": "allowed_pin"}[kind], text
@@ -280,7 +288,15 @@ def lost_endgames(rows: list[dict]) -> list[Finding]:
 
 def _finding(motif: str, detail: str, row: dict) -> Finding:
     return Finding(
-        motif, detail, row["game_id"], row["url"], row["move_number"], row["color"], row["san"], row["win_drop"]
+        motif,
+        detail,
+        row["game_id"],
+        row["url"],
+        row["move_number"],
+        row["color"],
+        row["san"],
+        row["win_drop"],
+        row.get("ply", 0),
     )
 
 
@@ -318,7 +334,7 @@ def load_rows(db: Path | str, last: int | None = None) -> list[dict]:
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
-            "SELECT m.*, g.url, g.chess960, g.my_result FROM moves m JOIN games g ON g.id = m.game_id"
+            "SELECT m.*, g.url, g.chess960, g.my_result, g.played_at FROM moves m JOIN games g ON g.id = m.game_id"
             " WHERE m.mine = 1 AND g.id IN (SELECT id FROM games ORDER BY played_at DESC, id LIMIT ?)"
             " ORDER BY g.played_at, m.game_id, m.ply",
             (-1 if last is None else max(0, last),),  # LIMIT -1 is "no limit" in SQLite
