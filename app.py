@@ -9,7 +9,6 @@ run in the browser on GitHub Pages, where that button is hidden.
 
 from __future__ import annotations
 
-import base64
 import html
 import math
 import re
@@ -21,11 +20,11 @@ from pathlib import Path
 import altair as alt
 import chess
 import chess.engine
-import chess.svg
 import pandas as pd
 import streamlit as st
 
 import analyze
+import board as chessboard
 import lessons
 import patterns
 import report
@@ -517,21 +516,66 @@ def position(moves: list[dict], ply: int, chess960: bool) -> tuple[chess.Board, 
     return board, {"eval": row["eval_after"], "mate": row["mate_after"], "line": row["refutation_line"]}
 
 
-def board_html(svg: str, cp: int, mate: int | None, my_color: str) -> str:
-    """Eval bar (my share at the bottom, in my colour) beside the board."""
+def eval_bar(cp: int | None, my_color: str) -> dict:
+    """The bar beside the board: my share at the bottom, in my colour. Grey when there is no evaluation."""
+    if cp is None:
+        return {"title": "No evaluation for this position", "parts": [(1, "#d9d9d9")]}
     mine = analyze.win_prob(cp)
     my_fill, their_fill = ("#f4f4f4", "#3a3a3a") if my_color == "white" else ("#3a3a3a", "#f4f4f4")
-    image = base64.b64encode(svg.encode()).decode()
+    return {
+        "title": f"Your chance of winning {mine:.0f}%",
+        "parts": [(round(100 - mine, 2), their_fill), (round(mine, 2), my_fill)],
+    }
+
+
+def eval_words(cp: int, mate: int | None) -> str:
     return (
-        '<div style="display:flex;gap:8px;max-width:560px;align-items:stretch">'
-        f'<div title="Your chance of winning {mine:.0f}%" style="width:20px;flex:none;border:1px solid {GRID};'
-        'border-radius:6px;overflow:hidden;display:flex;flex-direction:column">'
-        f'<div style="flex:{100 - mine:.2f};background:{their_fill}"></div>'
-        f'<div style="flex:{mine:.2f};background:{my_fill}"></div></div>'
-        f'<img src="data:image/svg+xml;base64,{image}" alt="chess board" style="flex:1;min-width:0;width:100%"></div>'
-        f'<div class="ca-muted" style="margin:6px 0 10px">Engine evaluation <b style="color:{INK}">'
-        f'{eval_label(cp, mate)}</b> from your side · your chance of winning <b style="color:{INK}">{mine:.0f}%</b></div>'
+        f'<div class="ca-muted">Engine evaluation <b style="color:{INK}">{eval_label(cp, mate)}</b> from your side · '
+        f'your chance of winning <b style="color:{INK}">{analyze.win_prob(cp):.0f}%</b></div>'
     )
+
+
+# Trying my own moves: st.session_state.tried holds the moves (UCI) made on the board from the game's current position.
+
+
+def try_move(uci: str, ply: int, game_move: str | None) -> None:
+    """A move was made on the board: follow the game if it is the game's move, else start or extend my own line."""
+    if not st.session_state.tried and uci == game_move:
+        go_to(ply + 1)
+    else:
+        st.session_state.tried = [*st.session_state.tried, uci]
+
+
+def take_back() -> None:
+    st.session_state.tried = st.session_state.tried[:-1]
+
+
+def stop_trying() -> None:
+    st.session_state.tried = []
+
+
+def tried_panel(start: chess.Board, now: chess.Board, tried: list[chess.Move], engine_line: list[str]) -> None:
+    """What is known about the moves I am trying."""
+    st.markdown(f"**You are trying:** {start.variation_san(tried)}")
+    following = [move.uci() for move in tried] == engine_line[: len(tried)]
+    if now.is_checkmate():
+        st.markdown("**That is checkmate.**")
+    elif now.is_stalemate() or now.is_insufficient_material():
+        st.markdown("**That is a draw.**")
+    elif following and len(tried) < len(engine_line):
+        st.markdown("This is the engine's best line. The blue arrow shows how it goes on.")
+    elif following:
+        st.markdown("This is the engine's best line, and its analysis ends here.")
+    elif engine_line:
+        best = start.san(chess.Move.from_uci(engine_line[0]))
+        st.markdown(
+            f"The engine has not looked at this line, so there is no evaluation. Its choice at the start was **{best}**."
+        )
+    else:
+        st.markdown("The engine has not looked at this line, so there is no evaluation.")
+    back, leave = st.columns(2)
+    back.button("Take back", icon=":material/undo:", on_click=take_back, width="stretch")
+    leave.button("Back to the game", icon=":material/close:", on_click=stop_trying, width="stretch", type="primary")
 
 
 def move_list(moves: list[dict], ply: int) -> str:
@@ -562,6 +606,7 @@ def move_list(moves: list[dict], ply: int) -> str:
 
 def go_to(ply: int) -> None:
     st.session_state.ply = ply
+    stop_trying()
 
 
 def describe(row: dict, verb: str) -> str:
@@ -624,11 +669,13 @@ def game_verdict(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> Non
             st.markdown(f"**Lesson from this game:** {MOTIF_TIP[themes[0]]}")
 
 
+@st.fragment  # so stepping through a game does not redraw the other tabs
 def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
     last = len(moves)
     if st.session_state.get("game_id") != game["id"]:
         st.session_state.game_id = game["id"]
         st.session_state.ply = 0
+        st.session_state.tried = []
     st.session_state.ply = min(st.session_state.get("ply", 0), last)
     ply = st.session_state.ply
 
@@ -656,18 +703,16 @@ def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
     played = moves[ply - 1] if ply else None
     upcoming = moves[ply] if ply < last else None
 
-    arrows = []
-    if engine_view["line"]:
-        best = chess.Move.from_uci(engine_view["line"].split()[0])
-        arrows.append(chess.svg.Arrow(best.from_square, best.to_square, color=SERIES[0] + "d0"))
-    svg = chess.svg.board(
-        board,
-        orientation=chess.WHITE if game["my_color"] == "white" else chess.BLACK,
-        lastmove=chess.Move.from_uci(played["uci"]) if played else None,
-        arrows=arrows,
-        colors=BOARD_COLORS,
-        size=560,
-    )
+    engine_line = engine_view["line"].split() if engine_view["line"] else []
+    shown, tried = board.copy(stack=False), []
+    for uci in st.session_state.tried:
+        try:
+            tried.append(shown.push_uci(uci))
+        except ValueError:  # not legal here: keep what was
+            break
+    st.session_state.tried = [move.uci() for move in tried]
+    on_line = st.session_state.tried == engine_line[: len(tried)]  # also true before anything is tried
+    arrow = engine_line[len(tried)] if on_line and len(tried) < len(engine_line) else None
 
     # Jumps land on the position *before* the error, where the arrow shows the better move.
     my_errors = [m["ply"] - 1 for m in moves if m["mine"] and m["classification"] in ("Mistake", "Blunder")]
@@ -676,7 +721,21 @@ def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
 
     board_col, side_col = st.columns([6, 5], gap="large")
     with board_col:
-        st.markdown(board_html(svg, engine_view["eval"], engine_view["mate"], game["my_color"]), unsafe_allow_html=True)
+        chessboard.play_board(
+            shown,
+            key="board_game",
+            on_move=lambda uci: try_move(uci, ply, upcoming["uci"] if upcoming else None),
+            white_below=game["my_color"] == "white",
+            colors=BOARD_COLORS,
+            size=530,
+            label="chess board",
+            arrow=(arrow, SERIES[0] + "d0") if arrow else None,
+            lastmove=tried[-1] if tried else chess.Move.from_uci(played["uci"]) if played else None,
+            bar=eval_bar(engine_view["eval"] if on_line else None, game["my_color"]),
+        )
+        if on_line:
+            st.markdown(eval_words(engine_view["eval"], engine_view["mate"]), unsafe_allow_html=True)
+        st.caption("Drag a piece, or click it and then a square, to try your own moves for either side.")
         first, prev, nxt, end = st.columns(4)
         first.button(
             "First", icon=":material/first_page:", on_click=go_to, args=(0,), disabled=ply == 0, width="stretch"
@@ -715,9 +774,12 @@ def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
         )
         st.caption("The error buttons stop one move before a mistake or blunder, so the arrow shows the better move.")
         if last:
-            st.slider("Move", 0, last, key="ply", label_visibility="collapsed")
+            st.slider("Move", 0, last, key="ply", label_visibility="collapsed", on_change=stop_trying)
 
     with side_col:
+        if tried:
+            with st.container(border=True):
+                tried_panel(board, shown, tried, engine_line)
         with st.container(border=True):
             st.markdown(describe(played, "played") if played else "**Start position**")
             if upcoming:
@@ -1279,6 +1341,7 @@ def stats_tab(stats: dict, games: pd.DataFrame, total: int) -> None:
 # ---------------------------------------------------------------- progress
 
 
+@st.fragment
 def progress_tab(games: pd.DataFrame) -> None:
     st.subheader("Are you improving?")
     games = games.dropna(subset=["accuracy", "played_at"]).sort_values("played_at")  # oldest first
@@ -1373,17 +1436,21 @@ def practice(key: str, items: list[tuple[str, lessons.Exercise]]) -> None:
     index = min(st.session_state.get(page, 0), len(items) - 1)
     intro, ex = items[index]
     choices = lessons.legal_choices(ex.fen, ex.chess960)
+    guess_key = f"guess_{key}_{ex.fen}"
+    start = chess.Board(ex.fen, chess960=ex.chess960)
     board_col, side_col = st.columns([5, 6], gap="large")
     with side_col:
         st.markdown(f"**Position {index + 1} of {len(items)}: you are {ex.color}, and it is your move**")
         st.markdown(intro)
+        st.markdown("**Make your move on the board**, or choose it here:")
         guess = st.selectbox(
             "What would you play?",
             list(choices),
             index=None,
             format_func=lambda san: f"{choices[san]} ({san})",
             placeholder="Choose a move",
-            key=f"guess_{key}_{ex.fen}",
+            label_visibility="collapsed",
+            key=guess_key,
         )
         verdict = lessons.check_guess(ex, guess) if guess else None
         if verdict == "best":
@@ -1391,15 +1458,16 @@ def practice(key: str, items: list[tuple[str, lessons.Exercise]]) -> None:
         elif verdict == "mate":
             st.success(f"{guess} is checkmate. That wins on the spot.", icon=":material/check_circle:")
         elif verdict == "played":
-            st.warning(f"{guess} is what you played in the game. Look for something better.", icon=":material/replay:")
+            st.warning(f"{guess} is what you played in the game. Try again.", icon=":material/replay:")
         elif verdict == "other":
             st.info(
-                f"{guess} is not the engine's first choice. It may still be playable; compare it with the answer.",
+                f"{guess} is not the engine's first choice. It may still be playable. Try another, or show the answer.",
                 icon=":material/help:",
             )
         shown = st.toggle("Show the answer", key=f"answer_{key}_{ex.fen}") or verdict in ("best", "mate")
         if shown:
-            st.markdown(f"**Best: {ex.best}** (blue arrow). {choices.get(ex.best, '')}.")
+            pointer = "" if verdict in ("best", "mate") else " (blue arrow)"
+            st.markdown(f"**Best: {ex.best}**{pointer}. {choices.get(ex.best, '')}.")
             happened = f"In the game you played **{ex.move_label} {ex.played}**"
             if ex.win_before - ex.win_after >= 1:
                 happened += f", and your chance of winning went from {ex.win_before:.0f}% to {ex.win_after:.0f}%"
@@ -1421,22 +1489,29 @@ def practice(key: str, items: list[tuple[str, lessons.Exercise]]) -> None:
                 width="stretch",
                 type="primary",
             )
-    arrows = []
-    if shown:
-        best = chess.Move.from_uci(ex.best_uci)
-        arrows.append(chess.svg.Arrow(best.from_square, best.to_square, color=SERIES[0] + "d0"))
-    svg = chess.svg.board(
-        chess.Board(ex.fen, chess960=ex.chess960),
-        orientation=chess.WHITE if ex.color == "white" else chess.BLACK,
-        arrows=arrows,
-        colors=BOARD_COLORS,
-        size=440,
-    )
-    image = base64.b64encode(svg.encode()).decode()
-    board_col.markdown(
-        f'<img src="data:image/svg+xml;base64,{image}" alt="practice position" style="width:100%;max-width:440px">',
-        unsafe_allow_html=True,
-    )
+    solved = verdict in ("best", "mate")
+    position_now, tried = start.copy(stack=False), start.parse_san(guess) if guess else None
+    if solved:
+        position_now.push(tried)
+
+    def guessed(uci: str) -> None:
+        st.session_state[guess_key] = start.san(chess.Move.from_uci(uci))
+
+    with board_col:
+        chessboard.play_board(
+            position_now,
+            key=f"board_{key}",
+            on_move=guessed,
+            white_below=ex.color == "white",
+            colors=BOARD_COLORS,
+            size=440,
+            label="practice position",
+            arrow=(ex.best_uci, SERIES[0] + "d0") if shown and not solved else None,
+            lastmove=tried if solved else None,
+            # A wrong try goes back to the start, with its two squares marked.
+            fill={tried.from_square: "#f18a5999", tried.to_square: "#f18a5999"} if tried and not solved else None,
+            playable=not solved,
+        )
 
 
 def tactical_lesson(lesson: lessons.Lesson, games: int) -> None:

@@ -20,7 +20,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 STLITE = "1.13.0"  # bundles Streamlit 1.65
-SOURCES = ["app.py", "analyze.py", "report.py", "patterns.py", "lessons.py", "config.toml"]  # config: move-grade cut-offs
+SOURCES = ["app.py", "analyze.py", "report.py", "patterns.py", "lessons.py", "board.py", "config.toml"]  # config: move-grade cut-offs
 # python-chess publishes no wheel on PyPI, so one is built here and served from docs/.
 PYPI = ["rich", "pandas", "altair"]
 
