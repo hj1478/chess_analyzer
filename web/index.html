@@ -6,9 +6,10 @@
 <title>Chess analyzer</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♟️</text></svg>">
 <style>%STYLE%</style>
-<script type="importmap">{"imports": {"board": "./board.js?v=%VERSION%", "chess": "./chess.js?v=%VERSION%"}}</script>
+<script type="importmap">{"imports": {"board": "./board.js?v=%VERSION%", "chess": "./chess.js?v=%VERSION%", "engine": "./engine.js?v=%VERSION%"}}</script>
 <link rel="modulepreload" href="./board.js?v=%VERSION%">
 <link rel="modulepreload" href="./chess.js?v=%VERSION%">
+<link rel="modulepreload" href="./engine.js?v=%VERSION%">
 <script type="module" src="./site.js?v=%VERSION%"></script>
 </head>
 <body>
@@ -85,6 +86,9 @@
     <div class="chart" id="win-chart" style="min-height:380px"></div>
     <p id="link"></p>
     <p class="caption" id="foot"></p>
+    <p class="caption">Moves you try yourself are judged in your browser by
+      <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener">Stockfish.js 19</a>
+      (<a href="./engine/Copying.txt" target="_blank">GPL v3</a>).</p>
   </section>
   <section role="tabpanel" id="progress" aria-labelledby="tab-progress" hidden></section>
   <section role="tabpanel" id="lessons" aria-labelledby="tab-lessons" hidden></section>

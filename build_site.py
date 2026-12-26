@@ -65,7 +65,7 @@ def tag_once() -> None:
 def write_with(page: Page, function, *args) -> Page:
     """Run one of app.py's drawing functions, writing to `page` instead of Streamlit."""
     real = app.st, app.practice
-    app.st, app.practice = page, lambda key, items: practice(page, items)
+    app.st, app.practice = page, lambda key, items: practice(page, items, mate=key == "missed_mate")
     try:
         getattr(function, "__wrapped__", function)(*args)
     finally:
@@ -73,7 +73,8 @@ def write_with(page: Page, function, *args) -> Page:
     return page
 
 
-def practice(page: Page, items: list[tuple[str, lessons.Exercise]]) -> None:
+def practice(page: Page, items: list[tuple[str, lessons.Exercise]], mate: bool) -> None:
+    """`mate`: there is a forced checkmate to find in these positions."""
     page.add(f'<div class="practice" data-practice="{len(page.practice)}"></div>')
     positions = []
     for intro, ex in items:
@@ -85,6 +86,9 @@ def practice(page: Page, items: list[tuple[str, lessons.Exercise]]) -> None:
                 "color": ex.color,
                 "best": ex.best_uci,
                 "played": ex.played_uci,
+                "before": round(ex.win_before, 2),  # my chance of winning with the best move...
+                "after": round(ex.win_after, 2),  # ...and after the one I played
+                "mate": mate,
                 "solved": [markdown(line) for line in app.solution(ex, choices, arrow=False)],
                 "answer": [markdown(line) for line in app.solution(ex, choices, arrow=True)],
                 "source": markdown(app.source_link(ex)),
@@ -283,8 +287,9 @@ def main(argv: list[str] | None = None) -> int:
         spans[n] = app.date_span(games["played_at"].iloc[n - 1], games["played_at"].iloc[0])
 
     (out / "board.js").write_text(chessboard.JS, encoding="utf-8")
-    for name in ("site.js", "chess.js"):
+    for name in ("site.js", "chess.js", "engine.js"):
         shutil.copy(WEB / name, out / name)
+    shutil.copytree(WEB / "engine", out / "engine")
     digest = hashlib.sha1()
     for file in sorted(out.rglob("*.js*")):
         digest.update(file.read_bytes())
@@ -297,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
         "presets": [n for n in app.PRESETS if n < total],
         "every": EVERY,
         "step": STEP,
+        "close": app.T.inaccuracy,  # a guess that costs less than this is about as good
         "newest": newest,
         "board": board_parts(),
         "winChart": win_chart(longest),

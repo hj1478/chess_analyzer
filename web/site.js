@@ -2,6 +2,7 @@
 // and runs the parts you can play with: the board, the practice positions, the filters.
 import drawBoard from "board";
 import { Chess } from "chess";
+import { evaluate, stop as stopEngine } from "engine";
 
 const site = JSON.parse(document.getElementById("data").textContent);
 const $ = (id) => document.getElementById(id);
@@ -29,12 +30,31 @@ const SIZE = 45, MARGIN = 15;
 const parse = (uci) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
 const PIECES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 
+const corner = (square, white) => {  // of a square, in the drawing's units
+  const file = square.charCodeAt(0) - 97, rank = square[1] - 1;
+  return [MARGIN + SIZE * (white ? file : 7 - file), MARGIN + SIZE * (white ? 7 - rank : rank)];
+};
+
+function arrowSvg(uci, white) {
+  const middle = (square) => corner(square, white).map((v) => v + SIZE / 2);
+  const [ax, ay] = middle(uci.slice(0, 2)), [bx, by] = middle(uci.slice(2, 4));
+  const length = Math.hypot(bx - ax, by - ay), dx = (bx - ax) / length, dy = (by - ay) / length, head = 0.75 * SIZE;
+  const tip = [bx - dx * 4.5, by - dy * 4.5], neck = [tip[0] - dx * head, tip[1] - dy * head];
+  const side = (s) => `${neck[0] - s * dy * head / 2},${neck[1] + s * dx * head / 2}`;
+  return `<g fill="${site.colors.accent}" stroke="none" opacity=".82" class="arrow"><line x1="${ax}" y1="${ay}" x2="${neck[0]}" y2="${neck[1]}"`
+    + ` stroke="${site.colors.accent}" stroke-width="9"/><polygon points="${tip.join(",")} ${side(1)} ${side(-1)}"/></g>`;
+}
+
+/** Adds an arrow to a board already on the page, without disturbing a piece that is being moved. */
+function addArrow(holder, uci, white) {
+  const svg = holder.querySelector("svg"), drawn = new DOMParser().parseFromString(
+    `<svg xmlns="http://www.w3.org/2000/svg">${arrowSvg(uci, white)}</svg>`, "image/svg+xml").documentElement.firstChild;
+  svg.insertBefore(document.importNode(drawn, true), svg.querySelector(".hit").parentNode.previousSibling);  // under the hints
+}
+
 /** The same drawing python-chess makes: an empty board plus pieces, marked squares and an arrow. */
 function boardSvg(chess, { white, last = [], marks = [], arrow = null }) {
-  const at = (square) => {
-    const file = square.charCodeAt(0) - 97, rank = square[1] - 1;
-    return [MARGIN + SIZE * (white ? file : 7 - file), MARGIN + SIZE * (white ? 7 - rank : rank)];
-  };
+  const at = (square) => corner(square, white);
   let svg = site.board.empty[white ? "white" : "black"];
   for (const square of last)
     svg = svg.replace(new RegExp(`(class="square (light|dark) ${square}"[^>]*fill=")[^"]*`),
@@ -49,15 +69,14 @@ function boardSvg(chess, { white, last = [], marks = [], arrow = null }) {
     const [x, y] = at(piece.square);
     extra += `<use href="#${piece.color === "w" ? "white" : "black"}-${PIECES[piece.type]}" transform="translate(${x}, ${y})"/>`;
   }
-  if (arrow) {
-    const [ax, ay] = at(arrow.slice(0, 2)).map((v) => v + SIZE / 2), [bx, by] = at(arrow.slice(2, 4)).map((v) => v + SIZE / 2);
-    const length = Math.hypot(bx - ax, by - ay), dx = (bx - ax) / length, dy = (by - ay) / length, head = 0.75 * SIZE;
-    const tip = [bx - dx * 4.5, by - dy * 4.5], neck = [tip[0] - dx * head, tip[1] - dy * head];
-    const side = (s) => `${neck[0] - s * dy * head / 2},${neck[1] + s * dx * head / 2}`;
-    extra += `<g fill="${site.colors.accent}" stroke="none" opacity=".82" class="arrow"><line x1="${ax}" y1="${ay}" x2="${neck[0]}" y2="${neck[1]}"`
-      + ` stroke="${site.colors.accent}" stroke-width="9"/><polygon points="${tip.join(",")} ${side(1)} ${side(-1)}"/></g>`;
-  }
+  if (arrow) extra += arrowSvg(arrow, white);
   return svg.replace("</svg>", extra + "</svg>");
+}
+
+function setBar(holder, { title, parts }) {
+  const bar = holder.querySelector(".bar");
+  bar.title = title;
+  bar.replaceChildren(...parts.map(([share, color]) => { const el = make("div"); el.style.cssText = `flex:${share} 1 0;background:${color}`; return el; }));
 }
 
 let draws = 0;
@@ -69,6 +88,21 @@ function showBoard(holder, chess, { label, size, bar = null, playable = true, on
     setTriggerValue: (_, uci) => onMove(uci),
   });
 }
+
+/** The engine's score (for the side to move) as my chance of winning and a label. As win_prob in analyze.py, eval_label in app.py. */
+function fromMySide({ cp, mate }, myMove) {
+  const sign = myMove ? 1 : -1;
+  if (mate !== null) return { win: sign * mate > 0 ? 100 : 0, label: `${sign * mate > 0 ? "+" : "-"}M${Math.abs(mate)}`, mate: sign * mate };
+  const mine = sign * cp;
+  return { win: 100 / (1 + Math.exp(-0.00368208 * mine)), label: `${mine < 0 ? "-" : "+"}${(Math.abs(mine) / 100).toFixed(1)}`, mate: null };
+}
+
+const winBar = (win, white) => {
+  const { mine: light, theirs: dark } = site.colors;
+  return { title: `Your chance of winning ${whole(win)}%`, parts: [[100 - win, white ? dark : light], [win, white ? light : dark]] };
+};
+
+const evalWords = (label, win) => `Engine evaluation <b>${label}</b> from your side · your chance of winning <b>${whole(win)}%</b>`;
 
 // ----------------------------------------------------------- charts
 
@@ -142,19 +176,23 @@ const variation = (fen, sans) => {
   }).join(" ");
 };
 
+const sansOf = (fen, line) => {
+  const chess = new Chess(fen);
+  return line.map((uci) => chess.move(parse(uci)).san);
+};
+
 function showGame() {
   const here = game.positions[ply], count = game.moves.length, mine = game.color === "white";
   const chess = new Chess(game.fens[ply]);
   const sans = tried.map((uci) => chess.move(parse(uci)).san);
   const onLine = tried.every((uci, i) => uci === here.line[i]);  // also true before anything is tried
-  const { mine: light, theirs: dark } = site.colors;
   const lastUci = tried.at(-1) ?? game.moves[ply - 1]?.uci;
   showBoard($("board"), chess, {
     label: "chess board", size: 530, white: mine,
     last: lastUci ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : [],
     arrow: onLine ? here.line[tried.length] : null,
     bar: onLine
-      ? { title: `Your chance of winning ${whole(here.win)}%`, parts: [[100 - here.win, mine ? dark : light], [here.win, mine ? light : dark]] }
+      ? winBar(here.win, mine)
       : { title: "No evaluation for this position", parts: [[1, "#d9d9d9"]] },
     onMove: (uci) => {
       if (!tried.length && uci === game.moves[ply]?.uci) return goTo(ply + 1);
@@ -162,25 +200,28 @@ function showGame() {
       showGame();
     },
   });
-  $("eval").innerHTML = onLine
-    ? `Engine evaluation <b>${here.eval}</b> from your side · your chance of winning <b>${whole(here.win)}%</b>` : "";
+  $("eval").innerHTML = onLine ? evalWords(here.eval, here.win) : "";
 
   $("trying").hidden = !tried.length;
   if (tried.length) {
-    const words = site.words.try;
+    const words = site.words.try, report = make("div");
     let text = words.unknown;
     if (chess.isCheckmate()) text = words.mate;
     else if (chess.isStalemate() || chess.isInsufficientMaterial()) text = words.draw;
     else if (onLine) text = tried.length < here.line.length ? words.line : words.line_end;
     else if (here.line.length) text = words.off.replace("{best}", new Chess(game.fens[ply]).move(parse(here.line[0])).san);
+    report.innerHTML = text;
+    if (!chess.isCheckmate() && !chess.isStalemate() && !chess.isInsufficientMaterial() && !(onLine && tried.length < here.line.length))
+      judgeLine(chess, report, text);
+    else stopEngine();
     $("trying").replaceChildren(
       make("p", {}, make("b", { textContent: "You are trying: " }), variation(game.fens[ply], sans)),
-      make("div", { innerHTML: text }),
+      report,
       make("div", { className: "buttons" },
         make("button", { type: "button", className: "button", textContent: "Take back", onclick: () => { tried.pop(); showGame(); } }),
         make("button", { type: "button", className: "button primary", textContent: "Back to the game", onclick: () => goTo(ply) })),
     );
-  }
+  } else stopEngine();
 
   const said = (i, verb) => `<p>${game.moves[i].said.replace("{verb}", verb)}</p>`;
   const over = ply === count && !tried.length && (chess.isCheckmate() || chess.isStalemate() || chess.isInsufficientMaterial());
@@ -199,6 +240,32 @@ function showGame() {
     $(id).onclick = () => goTo(to);
   }
   if (winView && winFor === game) winView.data("now", [{ x: ply / 2 }]).runAsync();
+}
+
+/** Has the engine look at a line I am trying, and shows what it finds in `report`, the bar and an arrow. */
+async function judgeLine(chess, report, fallback) {
+  const fen = chess.fen(), white = game.color === "white", before = game.positions[ply], myMove = (chess.turn() === "w") === white;
+  const start = before.line.length && tried[0] !== before.line[0] ? new Chess(game.fens[ply]).move(parse(before.line[0])).san : null;
+  const show = (found, done) => {
+    const { win, label } = fromMySide(found, myMove), reply = sansOf(fen, found.line);
+    setBar($("board"), winBar(win, white));
+    $("eval").innerHTML = evalWords(label, win);
+    report.innerHTML = `<p>Your chance of winning is now about <b>${whole(win)}%</b>. Before the moves you tried it was <b>${whole(before.win)}%</b>.</p>`
+      + `<p>${myMove ? "Your best move now" : "Your opponent's best reply"} is <b>${reply[0]}</b>${done ? " (blue arrow)" : ""}.`
+      + (start ? ` At the start, the engine's choice was <b>${start}</b>.` : "") + "</p>"
+      + `<div class="line">${variation(fen, reply.slice(0, 6))}</div>`
+      + `<div class="ca-muted">${done ? `Live from Stockfish in your browser, depth ${found.depth}` : "Still looking..."}</div>`;
+  };
+  report.innerHTML = "<p>The engine is looking at this...</p>";
+  try {
+    const found = await evaluate(fen, (now) => { if (report.isConnected) show(now, false); });
+    if (!found || !report.isConnected) return;
+    show(found, true);
+    addArrow($("board"), found.line[0], white);
+  } catch (error) {
+    console.error(error);
+    if (report.isConnected) report.innerHTML = fallback;
+  }
 }
 
 async function drawWinChart() {
@@ -253,6 +320,34 @@ function practice(holder, positions) {
   board.style.flex = "5 1 0"; side.style.flex = "6 1 0";
   holder.replaceChildren(make("div", { className: "cols" }, board, side));
 
+  /** Has the engine judge a guess that is not its first choice: how much worse is it, and why? */
+  const judgeGuess = async (ex, tried, note, more) => {
+    const chess = new Chess(ex.fen);
+    chess.move(parse(tried.uci));
+    if (chess.isDraw()) { note.textContent = `${tried.san} ends the game in a draw. Try another, or show the answer.`; return; }
+    const again = tried.uci === ex.played;
+    if (!again) note.textContent = `${tried.san} is not the engine's first choice. Checking how good it is...`;
+    try {
+      const found = await evaluate(chess.fen());
+      if (!found || !note.isConnected) return;
+      const { win, mate } = fromMySide(found, false), now = whole(again ? ex.after : win), best = whole(ex.before);
+      if (!again) {
+        const close = ex.before - win < site.close, good = ex.mate ? mate > 0 : close;
+        note.className = `note ${good ? "good" : "info"}`;
+        note.textContent = ex.mate && mate > 0 ? `${tried.san} also forces checkmate, though the engine found another way.`
+          : ex.mate && close ? `${tried.san} keeps you winning (about ${now}%), but you can force checkmate here. Try another, or show the answer.`
+          : close ? `${tried.san} is about as good as the engine's choice: your chance of winning would be about ${now}%, against ${best}%.`
+          : `${tried.san} is worse: your chance of winning would be about ${now}%, against ${best}% with the best move. Try another, or show the answer.`;
+      }
+      const sans = [tried.san, ...sansOf(chess.fen(), found.line.slice(0, 5))];
+      more.innerHTML = `<div class="ca-muted">After ${tried.san}, your opponent's best reply is <b>${sans[1]}</b>. It could go on like this:</div>`
+        + `<div class="line">${variation(ex.fen, sans)}</div>`;
+    } catch (error) {
+      console.error(error);  // the plain note already says what is known without the engine
+      if (note.isConnected && !again) note.textContent = site.words.guess.other.replace("{move}", tried.san);
+    }
+  };
+
   const show = () => {
     const ex = positions[index], chess = new Chess(ex.fen), choices = legalChoices(chess), guess = guesses[index];
     const tried = choices.find((c) => c.uci === guess);
@@ -264,12 +359,13 @@ function practice(holder, positions) {
     pick.value = guess ?? "";
     const reveal = make("input", { type: "checkbox", checked: !!open[index], onchange: () => { open[index] = reveal.checked; show(); } });
     const turn = (step) => { index = (index + step + positions.length) % positions.length; show(); };
+    const note = answer && make("div", { className: `note ${solved ? "good" : answer === "played" ? "warn" : "info"}`, role: "status",
+      textContent: site.words.guess[answer].replace("{move}", tried.san) }), more = make("div", { className: "md" });
     side.replaceChildren(
       make("p", {}, make("b", { textContent: `Position ${index + 1} of ${positions.length}: you are ${ex.color}, and it is your move` })),
       make("div", { className: "md", innerHTML: ex.intro }),
       make("p", {}, make("b", { textContent: "Make your move on the board" }), ", or choose it here:"), pick,
-      ...(answer ? [make("div", { className: `note ${solved ? "good" : answer === "played" ? "warn" : "info"}`, role: "status",
-        textContent: site.words.guess[answer].replace("{move}", tried.san) })] : []),
+      ...(note ? [note] : []), ...(note && !solved ? [more] : []),
       ...(solved ? [] : [make("label", { className: "check" }, reveal, " Show the answer")]),
       ...(solved || open[index] ? (solved ? ex.solved : ex.answer).map((html) => make("div", { className: "md", innerHTML: html })) : []),
       make("div", { className: "caption", innerHTML: ex.source }),
@@ -277,6 +373,7 @@ function practice(holder, positions) {
         make("button", { type: "button", className: "button", textContent: "Previous position", onclick: () => turn(-1) }),
         make("button", { type: "button", className: "button primary", textContent: "Next position", onclick: () => turn(1) }))] : []),
     );
+    if (note && !solved) judgeGuess(ex, tried, note, more); else stopEngine();
     const squares = tried ? [guess.slice(0, 2), guess.slice(2, 4)] : [];
     if (solved) chess.move(parse(guess));
     showBoard(board, chess, {
