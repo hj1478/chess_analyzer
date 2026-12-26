@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chess analyzer</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♟️</text></svg>">
-<link rel="preload" href="./fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="./fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="./fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <style>%STYLE%</style>
 <script type="importmap">{"imports": {%IMPORTS%}}</script>
 %PRELOADS%
@@ -68,7 +67,7 @@
         <div class="panel-head"><h2>Games played</h2></div>
         <div class="panel-body">
           <div class="bar-row">
-            <div class="legend"><span><i class="key won"></i>Won</span><span><i class="key played"></i>Lost or drawn</span></div>
+            <div class="legend"><span><i class="key win"></i>Won</span><span><i class="key draw"></i>Drew</span><span><i class="key loss"></i>Lost</span></div>
             <div class="kinds" id="o-period" role="group" aria-label="Show games per">
               <button type="button" value="day" aria-pressed="true">Daily</button><button type="button" value="week" aria-pressed="false">Weekly</button><button type="button" value="month" aria-pressed="false">Monthly</button>
             </div>
@@ -83,7 +82,7 @@
           <div class="value"><span id="o-average"></span><small id="o-theirs"></small></div>
           <a class="tip-row" href="#/lessons"><svg viewBox="0 0 16 16" aria-hidden="true"><use href="#i-bulb"/></svg><span>Work on: <b id="o-lesson"></b></span><i aria-hidden="true">›</i></a>
           <div class="plot" id="o-lately"></div>
-          <div class="legend"><span><i class="key won"></i>You</span><span><i class="key played"></i>Your opponent</span></div>
+          <div class="legend"><span><i class="key win"></i>You, won</span><span><i class="key draw"></i>You, drew</span><span><i class="key loss"></i>You, lost</span><span><i class="key them"></i>Your opponent</span></div>
         </div>
       </div>
     </div>

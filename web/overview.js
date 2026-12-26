@@ -85,8 +85,8 @@ function periods() {
   const dated = games.filter((g) => g.day), found = new Map();
   if (!dated.length) return [];
   const end = key(dayOf(dated[0].day));
-  for (let t = key(dayOf(dated.at(-1).day)); t <= end; t = after(t)) found.set(t, { start: t, end: after(t) - DAY, games: 0, won: 0 });
-  for (const g of dated) { const p = found.get(key(dayOf(g.day))); p.games++; p.won += g.result === "win"; }
+  for (let t = key(dayOf(dated.at(-1).day)); t <= end; t = after(t)) found.set(t, { start: t, end: after(t) - DAY, games: 0, win: 0, draw: 0, loss: 0 });
+  for (const g of dated) { const p = found.get(key(dayOf(g.day))); p.games++; p[g.result]++; }
   return [...found.values()];
 }
 
@@ -104,10 +104,12 @@ function matrix() {
   const square = (column, row, look) => draw("rect", { x: LEFT + column * CELL, y: height - (row + 1) * CELL, width: CELL - GAP, height: CELL - GAP, class: look });
   const used = list.length * wide;
   list.forEach((p, i) => {
-    const filled = p.games ? Math.max(1, Math.round(p.games / unit)) : 0, won = Math.min(filled, Math.round(p.won / unit));
+    const filled = p.games ? Math.max(1, Math.round(p.games / unit)) : 0;
+    // A square that stands for several games takes the colour of the one in its middle: wins first, then draws, then losses.
+    const look = (n) => { const game = (n + 0.5) * p.games / filled; return game < p.win ? "win" : game < p.win + p.draw ? "draw" : "loss"; };
     for (let row = 0; row < rows; row++) for (let c = 0; c < wide; c++) {
       const n = row * block + c;
-      svg.append(square(i * wide + c, row, c >= block || n >= filled ? "none" : n < won ? "won" : "played"));
+      svg.append(square(i * wide + c, row, c >= block || n >= filled ? "none" : look(n)));
     }
   });
   const step = Math.max(1, Math.round(rows / 4));
@@ -119,7 +121,7 @@ function matrix() {
     const i = Math.floor((x - LEFT) / (wide * CELL)), p = list[i];
     if (x < LEFT || !p) return null;
     const when = period === "day" ? words(p.start, true) : period === "week" ? `${words(p.start)} to ${words(p.end)}` : `${MONTHS[new Date(p.start).getUTCMonth()]} ${new Date(p.start).getUTCFullYear()}`;
-    return { x: LEFT + (i * wide + block / 2) * CELL, bottom: height, html: `<div>${when}</div><p><i class="key won"></i>Won <b>${p.won}</b></p><p><i class="key played"></i>Not won <b>${p.games - p.won}</b></p>` };
+    return { x: LEFT + (i * wide + block / 2) * CELL, bottom: height, html: `<div>${when}</div><p><i class="key win"></i>Won <b>${p.win}</b></p><p><i class="key draw"></i>Drew <b>${p.draw}</b></p><p><i class="key loss"></i>Lost <b>${p.loss}</b></p>` };
   });
   $("o-unit").textContent = `${unit === 1 ? "Each square is one game" : `Each square is about ${unit} games`}.${list.length < all ? ` Showing the last ${list.length} ${period}s.` : ""}`;
 }
@@ -138,8 +140,8 @@ function lately() {
   const bar = (x, v, look) => draw("rect", { x: x - 1.75, y: y(v), width: 3.5, height: height - y(v), rx: 1.5, class: look });
   list.forEach((g, i) => {
     const x = 26 + step * (i + 0.5);
-    svg.append(bar(x - 2.4, g.accuracy, "won"));
-    if (g.theirs !== null) svg.append(bar(x + 2.4, g.theirs, "played"));
+    svg.append(bar(x - 2.4, g.accuracy, g.result));
+    if (g.theirs !== null) svg.append(bar(x + 2.4, g.theirs, "them"));
   });
   svg.append(draw("text", { x: 26, y: height + 18 }, list[0].date), draw("text", { x: width, y: height + 18, "text-anchor": "end" }, list.at(-1).date));
   holder.replaceChildren(svg);
@@ -147,7 +149,7 @@ function lately() {
     const i = Math.floor((x - 26) / step), g = list[i];
     if (x < 26 || !g) return null;
     const tip = make("div", {}, make("div", { textContent: `${g.word} vs ${g.opponent}` }));
-    return { x: 26 + step * (i + 0.5), bottom: height, html: `${tip.innerHTML}<p><i class="key won"></i>You <b>${whole(g.accuracy)}</b></p>${g.theirs === null ? "" : `<p><i class="key played"></i>Them <b>${whole(g.theirs)}</b></p>`}` };
+    return { x: 26 + step * (i + 0.5), bottom: height, html: `${tip.innerHTML}<p><i class="key ${g.result}"></i>You <b>${whole(g.accuracy)}</b></p>${g.theirs === null ? "" : `<p><i class="key them"></i>Them <b>${whole(g.theirs)}</b></p>`}` };
   });
 }
 
