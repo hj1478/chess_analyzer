@@ -1,5 +1,5 @@
 // The first page: the numbers that matter, how much you play and win, and your latest games.
-import { $, site, load, make, whole } from "common";
+import { $, site, load, make, whole, recall, remember } from "common";
 
 const NS = "http://www.w3.org/2000/svg";
 const draw = (tag, attributes, ...children) => {
@@ -77,7 +77,11 @@ function tiles() {
 // ----------------------------------------------- games played and won
 
 const CELL = 10, GAP = 1.6, ROWS = 28, LEFT = 34, BOTTOM = 26;
+const LABEL = 3;  // rows kept free above the tallest column for its percentage
 let period = "day";
+const ordered = { matrix: "date", lately: "date", ...recall("overview-order", {}) };  // or "high" or "low"
+const inOrder = (list, how, value) => (how === "date" ? list : [...list].sort((a, b) => (value(b) - value(a)) * (how === "high" ? 1 : -1)));
+const winRate = (p) => 100 * p.win / p.games;
 
 function periods() {
   const key = { day: (t) => t, week: (t) => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY, month: (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); } }[period];
@@ -96,13 +100,16 @@ function matrix() {
   let list = periods();
   const all = list.length;
   if (list.length > columns) list = list.slice(-columns);
+  const days = list.length, sorted = ordered.matrix !== "date", sum = (name) => list.reduce((n, p) => n + p[name], 0);
+  for (const name of ["win", "draw", "loss"]) $(`o-${name}`).textContent = sum("games") ? `${whole(100 * sum(name) / sum("games"))}%` : "";
+  if (sorted) list = inOrder(list.filter((p) => p.games).sort((a, b) => b.games - a.games), ordered.matrix, winRate);
   const wide = Math.max(1, Math.floor(columns / Math.max(1, list.length))), block = wide > 2 ? wide - 1 : wide;  // squares across
-  const most = Math.max(1, ...list.map((p) => p.games)), unit = Math.ceil(most / (block * ROWS));
-  const rows = Math.min(ROWS, Math.max(8, Math.ceil(most / unit / block) + 1)), height = rows * CELL;
+  const most = Math.max(1, ...list.map((p) => p.games)), unit = Math.ceil(most / (block * (ROWS - LABEL)));
+  const rows = Math.min(ROWS, Math.max(8, Math.ceil(most / unit / block) + LABEL)), height = rows * CELL;
   const svg = draw("svg", { viewBox: `0 0 ${width} ${height + BOTTOM}`, role: "img",
     "aria-label": `Games per ${period}, ${words(list[0]?.start ?? 0)} to ${words(list.at(-1)?.end ?? 0)}: ${games.length} played, ${games.filter((g) => g.result === "win").length} won` });
   const square = (column, row, look) => draw("rect", { x: LEFT + column * CELL, y: height - (row + 1) * CELL, width: CELL - GAP, height: CELL - GAP, class: look });
-  const used = list.length * wide;
+  const used = list.length * wide, labels = [];
   list.forEach((p, i) => {
     const filled = p.games ? Math.max(1, Math.round(p.games / unit)) : 0;
     // A square that stands for several games takes the colour of the one in its middle: wins first, then draws, then losses.
@@ -111,45 +118,57 @@ function matrix() {
       const n = row * block + c;
       svg.append(square(i * wide + c, row, c >= block || n >= filled ? "none" : look(n)));
     }
+    if (p.games) {
+      const x = LEFT + (i * wide + block / 2) * CELL - GAP / 2, y = height - Math.ceil(filled / block) * CELL - 4, text = `${whole(winRate(p))}%`;
+      labels.push(block * CELL >= 28 ? draw("text", { x, y, class: "percent", "text-anchor": "middle" }, text)
+        : draw("text", { transform: `translate(${x + 3} ${y}) rotate(-90)`, class: "percent small" }, text));
+    }
   });
+  svg.append(...labels);
   const step = Math.max(1, Math.round(rows / 4));
   for (let row = 0; row < rows; row += step) svg.append(draw("text", { x: LEFT - 8, y: height - row * CELL, "text-anchor": "end" }, `${row * block * unit}`));
   const gap = Math.ceil(56 / (wide * CELL));
-  list.forEach((p, i) => { if (i % gap === 0 && (i * wide + 4) * CELL < used * CELL) svg.append(draw("text", { x: LEFT + i * wide * CELL, y: height + 18 }, period === "month" ? MONTHS[new Date(p.start).getUTCMonth()] : words(p.start))); });
+  if (sorted && gap > 1) {
+    const [first, final] = ordered.matrix === "high" ? ["highest win %", "lowest"] : ["lowest win %", "highest"];
+    svg.append(draw("text", { x: LEFT, y: height + 18 }, first), draw("text", { x: LEFT + used * CELL, y: height + 18, "text-anchor": "end" }, final));
+  } else list.forEach((p, i) => { if (i % gap === 0 && (i * wide + 4) * CELL < used * CELL) svg.append(draw("text", { x: LEFT + i * wide * CELL, y: height + 18 }, period === "month" ? MONTHS[new Date(p.start).getUTCMonth()] : words(p.start))); });
   holder.replaceChildren(svg);
   tips(holder, svg, (x) => {
     const i = Math.floor((x - LEFT) / (wide * CELL)), p = list[i];
     if (x < LEFT || !p) return null;
     const when = period === "day" ? words(p.start, true) : period === "week" ? `${words(p.start)} to ${words(p.end)}` : `${MONTHS[new Date(p.start).getUTCMonth()]} ${new Date(p.start).getUTCFullYear()}`;
-    return { x: LEFT + (i * wide + block / 2) * CELL, bottom: height, html: `<div>${when}</div><p><i class="key win"></i>Won <b>${p.win}</b></p><p><i class="key draw"></i>Drew <b>${p.draw}</b></p><p><i class="key loss"></i>Lost <b>${p.loss}</b></p>` };
+    return { x: LEFT + (i * wide + block / 2) * CELL, bottom: height, html: `<div>${when}: ${p.games ? `won ${whole(winRate(p))}%` : "no games"}</div><p><i class="key win"></i>Won <b>${p.win}</b></p><p><i class="key draw"></i>Drew <b>${p.draw}</b></p><p><i class="key loss"></i>Lost <b>${p.loss}</b></p>` };
   });
-  $("o-unit").textContent = `${unit === 1 ? "Each square is one game" : `Each square is about ${unit} games`}.${list.length < all ? ` Showing the last ${list.length} ${period}s.` : ""}`;
+  $("o-unit").textContent = `${unit === 1 ? "Each square is one game" : `Each square is about ${unit} games`}. The percentage is how many you won.${days < all ? ` Showing the last ${days} ${period}s.` : ""}`;
 }
 
 // -------------------------------------------------- last twenty games
 
 function lately() {
-  const list = games.filter((g) => g.accuracy !== null).slice(0, 20).reverse(), holder = $("o-lately");
-  $("o-average").textContent = list.length ? whole(mean(numbers(list, "accuracy"))) : "-";
+  const list = inOrder(games.filter((g) => g.accuracy !== null).slice(0, 20).reverse(), ordered.lately, (g) => g.accuracy), holder = $("o-lately");
+  $("o-average").textContent = list.length ? `${whole(mean(numbers(list, "accuracy")))}%` : "-";
   const theirs = numbers(list, "theirs");
-  $("o-theirs").textContent = theirs.length ? `your opponents: ${whole(mean(theirs))}` : "";
+  $("o-theirs").textContent = theirs.length ? `your opponents: ${whole(mean(theirs))}%` : "";
   if (!list.length) return holder.replaceChildren();
-  const width = Math.max(220, holder.clientWidth), height = 165, step = (width - 26) / list.length, y = (v) => height - v * (height - 8) / 100;
-  const svg = draw("svg", { viewBox: `0 0 ${width} ${height + BOTTOM}`, role: "img", "aria-label": `Accuracy in your last ${list.length} games: ${list.map((g) => whole(g.accuracy)).join(", ")}` });
-  for (const v of [0, 25, 50, 75, 100]) svg.append(draw("line", { x1: 26, x2: width, y1: y(v), y2: y(v), class: "grid" }), draw("text", { x: 20, y: y(v) + 4, "text-anchor": "end" }, `${v}`));
+  const width = Math.max(220, holder.clientWidth), height = 165, side = 38, step = (width - side) / list.length, y = (v) => height - v * (height - 8) / 100;
+  const svg = draw("svg", { viewBox: `0 0 ${width} ${height + BOTTOM + 30}`, role: "img", "aria-label": `Accuracy in your last ${list.length} games: ${list.map((g) => whole(g.accuracy)).join(", ")}` });
+  for (const v of [0, 25, 50, 75, 100]) svg.append(draw("line", { x1: side, x2: width, y1: y(v), y2: y(v), class: "grid" }), draw("text", { x: side - 6, y: y(v) + 4, "text-anchor": "end" }, `${v}%`));
   const bar = (x, v, look) => draw("rect", { x: x - 1.75, y: y(v), width: 3.5, height: height - y(v), rx: 1.5, class: look });
   list.forEach((g, i) => {
-    const x = 26 + step * (i + 0.5);
+    const x = side + step * (i + 0.5), number = (v, y, look) => draw("text", { x, y, "text-anchor": "middle", class: `percent ${step < 14 ? "small" : ""} ${look}` }, `${whole(v)}`);
     svg.append(bar(x - 2.4, g.accuracy, g.result));
-    if (g.theirs !== null) svg.append(bar(x + 2.4, g.theirs, "them"));
+    if (g.theirs !== null) svg.append(bar(x + 2.4, g.theirs, "them"), number(g.theirs, height + 29, "quiet"));
+    svg.append(number(g.accuracy, height + 15, ""));
   });
-  svg.append(draw("text", { x: 26, y: height + 18 }, list[0].date), draw("text", { x: width, y: height + 18, "text-anchor": "end" }, list.at(-1).date));
+  const [first, final] = { date: [list[0].date, list.at(-1).date], high: ["highest", "lowest"], low: ["lowest", "highest"] }[ordered.lately];
+  svg.append(draw("text", { x: side - 6, y: height + 15, "text-anchor": "end", class: "percent" }, "You"), draw("text", { x: side - 6, y: height + 29, "text-anchor": "end", class: "percent quiet" }, "Them"),
+    draw("text", { x: side, y: height + 48 }, first), draw("text", { x: width, y: height + 48, "text-anchor": "end" }, final));
   holder.replaceChildren(svg);
   tips(holder, svg, (x) => {
-    const i = Math.floor((x - 26) / step), g = list[i];
-    if (x < 26 || !g) return null;
-    const tip = make("div", {}, make("div", { textContent: `${g.word} vs ${g.opponent}` }));
-    return { x: 26 + step * (i + 0.5), bottom: height, html: `${tip.innerHTML}<p><i class="key ${g.result}"></i>You <b>${whole(g.accuracy)}</b></p>${g.theirs === null ? "" : `<p><i class="key them"></i>Them <b>${whole(g.theirs)}</b></p>`}` };
+    const i = Math.floor((x - side) / step), g = list[i];
+    if (x < side || !g) return null;
+    const tip = make("div", {}, make("div", { textContent: `${g.date}, ${g.word.toLowerCase()} vs ${g.opponent}` }));
+    return { x: side + step * (i + 0.5), bottom: height, html: `${tip.innerHTML}<p><i class="key ${g.result}"></i>You <b>${whole(g.accuracy)}%</b></p>${g.theirs === null ? "" : `<p><i class="key them"></i>Them <b>${whole(g.theirs)}%</b></p>`}` };
   });
 }
 
@@ -208,6 +227,11 @@ $("o-period").onclick = (event) => {
   for (const other of $("o-period").children) other.setAttribute("aria-pressed", other === button);
   matrix();
 };
+for (const [name, redraw] of [["matrix", matrix], ["lately", lately]]) {
+  const select = $(`o-${name}-order`);
+  select.value = ordered[name];
+  select.onchange = () => { ordered[name] = select.value; remember("overview-order", ordered); redraw(); };
+}
 $("o-result").onclick = (event) => {
   const button = event.target.closest("button");
   if (!button) return;

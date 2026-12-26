@@ -99,7 +99,7 @@ footer { margin: 24px 0 0 !important; }
 .spark { display: flex; align-items: flex-end; gap: 4px; height: 36px; align-self: center; flex: none; }
 .spark i { width: 2px; border-radius: 1px; background: #c9c6c3; }
 .spark i:last-child { background: var(--ink); }
-.split { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); gap: 16px; }
+.split { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 16px; }
 .split > .panel { display: flex; flex-direction: column; }
 .split .panel-body { flex: 1; }
 .bar-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -121,6 +121,9 @@ footer { margin: 24px 0 0 !important; }
 .plot { position: relative; margin-bottom: 10px; }
 .plot svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
 .plot text { font-size: 11px; font-variant-numeric: tabular-nums; fill: var(--soft); }
+.plot .percent { font-weight: 600; font-size: 10px; fill: var(--ink); } .plot .percent.small { font-size: 9px; } .plot .percent.quiet { font-weight: 400; fill: var(--soft); }
+.legend b { color: var(--ink); font-weight: 600; margin-left: 3px; }
+select.order { width: auto; padding: 3px 8px; font-size: 13px; }
 .plot .win { fill: var(--win); } .plot .draw { fill: var(--draw); } .plot .loss { fill: var(--loss); } .plot .them { fill: #b9b6b3; } .plot .none { fill: #f3f2f1; }
 .plot .grid { stroke: #e2e0de; stroke-dasharray: 1.5 4; }
 .plot .guide { stroke: #6b6967; stroke-dasharray: 2 3; pointer-events: none; }
@@ -215,8 +218,10 @@ main details > div { padding: 6px 15px 14px; }
   #o-tiles { grid-template-columns: 1fr 1fr; }
   .controls .caption { display: none; }
 }
+@media (min-width: 1400px) { .split { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); } }
+@media (max-width: 1200px) { .split { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 @media (max-width: 1080px) {
-  .split, .arena { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .arena { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
 @media (max-width: 860px) {
   .shell { display: block; margin: 0; border-radius: 0; background: #fff; }
