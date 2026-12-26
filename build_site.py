@@ -3,119 +3,324 @@
 
     python build_site.py              # then commit docs/ and push
 
-The site runs app.py in the browser with stlite (Streamlit on WebAssembly), so
-it needs no server. It ships a copy of data/analysis.db without the PGN text;
-everything in docs/ is public once pushed. Re-run after analysing new games.
+Everything is worked out here, by the same functions app.py uses, and saved as
+finished pages, so a visitor's browser only has to show them. web/ holds the
+page's own files. Everything in docs/ is public once pushed. Re-run after
+analysing new games.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import html
 import json
+import logging
+import multiprocessing as mp
+import re
 import shutil
-import sqlite3
-import subprocess
 import sys
-from importlib.metadata import version
 from pathlib import Path
 
-STLITE = "1.13.0"  # bundles Streamlit 1.65
-SOURCES = ["app.py", "analyze.py", "report.py", "patterns.py", "lessons.py", "board.py", "config.toml"]  # config: move-grade cut-offs
-# python-chess publishes no wheel on PyPI, so one is built here and served from docs/.
-PYPI = ["rich", "pandas", "altair"]
+import chess
+import chess.svg
 
-PAGE = """<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Chess analyzer</title>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@{stlite}/build/stlite.css">
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module">
-      import {{ mount }} from "https://cdn.jsdelivr.net/npm/@stlite/browser@{stlite}/build/stlite.js";
-      const here = (path) => new URL(path, window.location.href).href;
-      const files = {files};
-      mount(
-        {{
-          entrypoint: "app.py",
-          streamlitConfig: {{ "client.toolbarMode": "viewer", "theme.primaryColor": "#257de0" }},
-          requirements: [here({wheel}), ...{pypi}],
-          files: Object.fromEntries(Object.entries(files).map(([name, path]) => [name, {{ url: here(path) }}])),
-        }},
-        document.getElementById("root"),
-      );
-    </script>
-  </body>
-</html>
-"""
+# app.py is used here without Streamlit's server, which it would otherwise warn about on every call.
+logging.disable(logging.WARNING)
+
+import app  # noqa: E402
+import board as chessboard  # noqa: E402
+import lessons  # noqa: E402
+import patterns  # noqa: E402
+from page import Page, markdown, rounded  # noqa: E402
+
+WEB = Path(__file__).resolve().parent / "web"
+EVERY = 100  # up to this many recent games, every number is available...
+STEP = 10  # ...and above it, every tenth
+PLY = -1234  # stands for "the position on the board" in the win chart
 
 
-def copy_database(source: Path, target: Path) -> int:
-    """Copy the analysis database without the PGN text; returns the number of games."""
-    src = sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)
-    dst = sqlite3.connect(target)
+def sizes(total: int) -> list[int]:
+    """The "most recent N games" choices to build; the last one is all of them."""
+    return [*range(1, min(EVERY, total - 1) + 1), *range(EVERY + STEP, total, STEP), total]
+
+
+def dumps(data: object) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def tag_once() -> None:
+    """Every selection looks at the same blunders, so remember what each one was."""
+    tag, seen = patterns.tag_move, {}
+
+    def remembered(row: dict):
+        key = (row["game_id"], row["ply"], row.get("force", False))
+        if key not in seen:
+            seen[key] = tag(row)
+        return seen[key]
+
+    patterns.tag_move = remembered
+
+
+def write_with(page: Page, function, *args) -> Page:
+    """Run one of app.py's drawing functions, writing to `page` instead of Streamlit."""
+    real = app.st, app.practice
+    app.st, app.practice = page, lambda key, items: practice(page, items)
     try:
-        src.backup(dst)
-        dst.execute("UPDATE games SET pgn = NULL")
-        dst.commit()
-        dst.execute("VACUUM")
-        return dst.execute("SELECT COUNT(*) FROM games").fetchone()[0]
+        getattr(function, "__wrapped__", function)(*args)
     finally:
-        src.close()
-        dst.close()
+        app.st, app.practice = real
+    return page
+
+
+def practice(page: Page, items: list[tuple[str, lessons.Exercise]]) -> None:
+    page.add(f'<div class="practice" data-practice="{len(page.practice)}"></div>')
+    positions = []
+    for intro, ex in items:
+        choices = lessons.legal_choices(ex.fen, ex.chess960)
+        positions.append(
+            {
+                "intro": markdown(intro),
+                "fen": ex.fen,
+                "color": ex.color,
+                "best": ex.best_uci,
+                "played": ex.played_uci,
+                "solved": [markdown(line) for line in app.solution(ex, choices, arrow=False)],
+                "answer": [markdown(line) for line in app.solution(ex, choices, arrow=True)],
+                "source": markdown(app.source_link(ex)),
+            }
+        )
+    page.practice.append(positions)
+
+
+# ------------------------------------------------------------ selections
+
+
+def choices_of(name: str, function, *args) -> list[dict]:
+    """One saved page for each option of the tab's control."""
+    first = write_with(Page(), function, *args)
+    out = [first.result()]
+    for i in range(1, len(first.options.get(name, []))):
+        out.append(write_with(Page({name: i}), function, *args).result())
+    return out
+
+
+def selection(last: int, total: int) -> str:
+    """The progress, lessons and statistics tabs for my `last` most recent games."""
+    limit = None if last == total else last
+    games = app.load_games.__wrapped__(0).head(last)
+    plan, slips = app.load_lessons.__wrapped__(0, limit)
+    stats = app.load_stats.__wrapped__(0, limit)
+    return dumps(
+        {
+            "progress": choices_of("kind", app.progress_tab, games),
+            "lessons": choices_of("lesson", app.lessons_tab, plan, slips, last),
+            "stats": [write_with(Page(), app.stats_tab, stats, games, total).result()],
+        }
+    )
+
+
+def save_selection(job: tuple[int, int, Path]) -> None:
+    last, total, out = job
+    (out / f"{last}.json").write_text(selection(last, total), encoding="utf-8")
+
+
+# ----------------------------------------------------------------- games
+
+
+def game_key(game) -> str:
+    """A file name that survives chess.com changing a game's link."""
+    text = f"{game['white']}|{game['black']}|{game['played_at']}"
+    return hashlib.sha1(text.encode()).hexdigest()[:12]
+
+
+def game_page(game) -> dict:
+    """One game: its texts, its moves and the engine's view of every position."""
+    moves = app.load_moves.__wrapped__(game["id"], 0)
+    is960 = bool(game["chess960"])
+    if is960:
+        raise SystemExit(
+            f"{game['url']} is a Chess960 game, which the site's board cannot play. Leave it out of the data."
+        )
+    head = write_with(Page(), app.game_header, game, moves)
+    costly = write_with(Page(), app.costly_moves, game, moves) if app.pd.notna(game["accuracy"]) else None
+    positions = []
+    for ply in range(len(moves) + 1):
+        board, view = app.position(moves, ply, is960)
+        line = view["line"].split() if view["line"] else []
+        try:
+            words = board.variation_san([chess.Move.from_uci(uci) for uci in line])
+        except ValueError:
+            words = " ".join(line)
+        positions.append(
+            {
+                "eval": app.eval_label(view["eval"], view["mate"]),
+                "win": round(app.analyze.win_prob(view["eval"]), 2),
+                "line": line,
+                "words": words,
+            }
+        )
+    return {
+        "start": moves[0]["fen"] if moves else chess.STARTING_FEN,
+        "color": game["my_color"],
+        "url": game["url"],
+        "head": head.html(),
+        "costly": costly.html() if costly else "",
+        "foot": f"Analysed with {game['engine']}, {app.search_limit(game)}.",
+        "list": app.move_list(moves, -1),
+        "positions": positions,
+        "first_win": round(moves[0]["win_before"], 2) if moves else 50,
+        "moves": [
+            {
+                "uci": row["uci"],
+                "label": app.move_label(row),
+                "said": markdown(app.describe(row, "{verb}"), inline=True),
+                "win": round(row["win_after"], 2),
+                "error": row["classification"] if row["mine"] and row["classification"] in app.ERRORS else None,
+                "serious": bool(row["mine"] and row["classification"] in ("Mistake", "Blunder")),
+            }
+            for row in moves
+        ],
+    }
+
+
+def win_chart(moves: list[dict]) -> dict:
+    """app.py's win chart with its data taken out: site.js fills in the game being shown."""
+    spec = rounded(app.win_chart(moves, PLY).to_dict())
+    spec["width"] = "container"
+    names = {}
+    for name, rows in spec["datasets"].items():
+        keys = set(rows[0]) if rows else {"quality"}
+        names[name] = "level" if keys == {"y"} else "now" if keys == {"x"} else None
+        if names[name] is None:
+            names[name] = "points" if rows and rows[0]["move"] == "the start" else "errors"
+    if sorted(names.values()) != ["errors", "level", "now", "points"]:
+        raise SystemExit("The win chart has changed: build_site.win_chart no longer recognises its data.")
+    text = dumps(
+        {**spec, "datasets": {names[k]: v if names[k] == "level" else [] for k, v in spec["datasets"].items()}}
+    )
+    for old, new in names.items():
+        text = text.replace(json.dumps(old), json.dumps(new))
+    end = rounded(max(1, len(moves) / 2))
+    text, found = re.subn(rf'"domain":\[0,{re.escape(dumps(end))}\]', '"domain":"GAME"', text)
+    if not found:
+        raise SystemExit("The win chart has changed: build_site.win_chart cannot find its horizontal scale.")
+    return json.loads(text)
+
+
+# ------------------------------------------------------------------ page
+
+
+def board_parts() -> dict:
+    """python-chess's drawing taken apart: the pieces, and an empty board from either side."""
+    everything = chess.Board("kqrbnp2/KQRBNP2/8/8/8/8/8/8 w - - 0 1")
+    defs = re.search(r"<defs>(.*?)</defs>", chess.svg.board(everything), re.S)[1]
+    empty = {
+        side: re.sub(
+            r"<desc>.*?</desc>|<defs>.*?</defs>|<defs ?/>",
+            "",
+            chess.svg.board(None, orientation=side == "white", colors=app.BOARD_COLORS),
+            flags=re.S,
+        )
+        for side in ("white", "black")
+    }
+    return {
+        "pieces": defs,
+        "empty": empty,
+        "last": [app.BOARD_COLORS["square light lastmove"], app.BOARD_COLORS["square dark lastmove"]],
+    }
+
+
+def styles() -> str:
+    """app.py's own style sheet (it writes one when imported), the board's and the site's."""
+    return "\n".join([app.STYLE, chessboard.CSS, (WEB / "site.css").read_text(encoding="utf-8")])
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the GitHub Pages site in docs/.")
-    parser.add_argument("--db", type=Path, default=Path("data/analysis.db"))
     parser.add_argument("--out", type=Path, default=Path("docs"))
+    parser.add_argument("--workers", type=int, default=mp.cpu_count())
     args = parser.parse_args(argv)
+    if not app.DB.exists():
+        parser.error(f"{app.DB} not found. Run fetch.py and analyze.py first.")
 
-    root = Path(__file__).resolve().parent
+    games = app.load_games.__wrapped__(0)
+    total = len(games)
+    if not total:
+        parser.error(f"{app.DB} has no analysed games yet.")
     out = args.out
     if out.exists():
         shutil.rmtree(out)
-    (out / "app").mkdir(parents=True)
+    for folder in ("last", "games"):
+        (out / folder).mkdir(parents=True)
     (out / ".nojekyll").touch()
 
-    files = {}
-    for name in SOURCES:
-        shutil.copy(root / name, out / "app" / name)
-        files[name] = f"app/{name}"
+    counts = sizes(total)
+    jobs = [(n, total, out / "last") for n in reversed(counts)]  # biggest first, so the workers finish together
+    with mp.Pool(args.workers, initializer=tag_once) as pool:
+        for _ in pool.imap_unordered(save_selection, jobs):
+            pass
 
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--quiet",
-            "--no-deps",
-            "--wheel-dir",
-            str(out / "wheels"),
-            f"chess=={version('chess')}",
-        ],
-        check=True,
-    )
-    wheel = next((out / "wheels").glob("chess-*.whl"))
+    listing, spans, newest, longest = [], {}, None, []
+    for i, game in games.iterrows():
+        page, key = game_page(game), game_key(game)
+        (out / "games" / f"{key}.json").write_text(dumps(page), encoding="utf-8")
+        newest = newest or page
+        listing.append(
+            {
+                "key": key,
+                "date": app.nice_date(game["played_at"], year=False),
+                "result": game["my_result"],
+                "word": app.RESULT_WORD.get(game["my_result"], game["result"]),
+                "opponent": game["opponent"],
+                "accuracy": None if app.pd.isna(game["accuracy"]) else round(game["accuracy"], 4),
+                "type": game["time_class"],
+            }
+        )
+        if not longest:
+            longest = app.load_moves.__wrapped__(game["id"], 0)
+    for n in counts:
+        spans[n] = app.date_span(games["played_at"].iloc[n - 1], games["played_at"].iloc[0])
 
-    if args.db.exists():
-        games = copy_database(args.db, out / "analysis.db")
-        files["data/analysis.db"] = "analysis.db"
-        print(f"{games} game(s) from {args.db}")
-    else:
-        print(f"{args.db} not found: building the site without data")
+    (out / "board.js").write_text(chessboard.JS, encoding="utf-8")
+    for name in ("site.js", "chess.js"):
+        shutil.copy(WEB / name, out / name)
+    digest = hashlib.sha1()
+    for file in sorted(out.rglob("*.js*")):
+        digest.update(file.read_bytes())
+    version = digest.hexdigest()[:10]  # in every address, so a new build is never mixed with a cached old one
 
-    (out / "index.html").write_text(
-        PAGE.format(
-            stlite=STLITE, files=json.dumps(files), wheel=json.dumps(f"wheels/{wheel.name}"), pypi=json.dumps(PYPI)
-        ),
-        encoding="utf-8",
-    )
+    data = {
+        "version": version,
+        "games": listing,
+        "spans": spans,
+        "presets": [n for n in app.PRESETS if n < total],
+        "every": EVERY,
+        "step": STEP,
+        "newest": newest,
+        "board": board_parts(),
+        "winChart": win_chart(longest),
+        "words": {
+            "guess": app.GUESS_WORDS,
+            "try": {k: markdown(v) for k, v in app.TRY_WORDS.items()},
+            "hint": app.BOARD_HINT,
+        },
+        "colors": {"accent": app.SERIES[0], "mine": "#f4f4f4", "theirs": "#3a3a3a"},
+    }
+    text = (WEB / "index.html").read_text(encoding="utf-8")
+    for name, value in {
+        "%STYLE%": styles(),
+        "%VERSION%": version,
+        "%PIECES%": data["board"].pop("pieces"),
+        "%TOTAL%": f"{total:,}",
+        "%HINT%": html.escape(app.BOARD_HINT),
+        "%DATA%": dumps(data).replace("<", "\\u003c"),  # so no text in it can end the script element
+    }.items():
+        text = text.replace(name, value)
+    (out / "index.html").write_text(text, encoding="utf-8")
+
     size = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    print(f"{total} game(s), {len(counts)} selections from {app.DB}")
     print(f"Built {out}/ ({size / 1e6:.1f} MB). Commit and push it to publish.")
     return 0
 

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess analyzer</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♟️</text></svg>">
+<style>%STYLE%</style>
+<script type="importmap">{"imports": {"board": "./board.js?v=%VERSION%", "chess": "./chess.js?v=%VERSION%"}}</script>
+<link rel="modulepreload" href="./board.js?v=%VERSION%">
+<link rel="modulepreload" href="./chess.js?v=%VERSION%">
+<script type="module" src="./site.js?v=%VERSION%"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>%PIECES%</defs></svg>
+<div class="page">
+<aside>
+  <details open id="side">
+  <summary>Choose games</summary>
+  <h3>Games to analyse</h3>
+  <label for="count">How many</label>
+  <select id="count" title="Counted back from your most recent game."></select>
+  <div id="exact" hidden>
+    <label for="number">Most recent games</label>
+    <input id="number" type="number" min="1" value="20" inputmode="numeric">
+    <p class="caption" id="steps"></p>
+  </div>
+  <p class="caption" id="span"></p>
+  <hr>
+  <h3>Pick a game</h3>
+  <div class="label" id="result-label">Result</div>
+  <div class="kinds" id="result" role="group" aria-labelledby="result-label">
+    <button type="button" data-result="" aria-pressed="true">All</button>
+    <button type="button" data-result="win" aria-pressed="false">Won</button>
+    <button type="button" data-result="draw" aria-pressed="false">Drew</button>
+    <button type="button" data-result="loss" aria-pressed="false">Lost</button>
+  </div>
+  <div id="type-row"><label for="type">Type</label><select id="type"></select></div>
+  <label class="check"><input type="checkbox" id="worst"> Worst accuracy first</label>
+  <label for="search">Search</label>
+  <input id="search" type="search" placeholder="Opponent or date" autocomplete="off">
+  <label for="game">Game</label>
+  <select id="game"></select>
+  <p class="caption" id="found"></p>
+  </details>
+</aside>
+<main>
+  <h1>Chess analyzer</h1>
+  <div role="tablist" id="tabs">
+    <button type="button" role="tab" id="tab-review" aria-controls="review" aria-selected="true">Game review</button>
+    <button type="button" role="tab" id="tab-progress" aria-controls="progress" aria-selected="false" tabindex="-1">Your progress</button>
+    <button type="button" role="tab" id="tab-lessons" aria-controls="lessons" aria-selected="false" tabindex="-1">Your lessons</button>
+    <button type="button" role="tab" id="tab-stats" aria-controls="stats" aria-selected="false" tabindex="-1">Your statistics</button>
+  </div>
+  <section role="tabpanel" id="review" aria-labelledby="tab-review">
+    <div id="head"></div>
+    <div class="ca-answer" id="verdict" hidden></div>
+    <div id="costly"></div>
+    <div class="cols">
+      <div style="flex:6 1 0">
+        <div id="board"><div class="wrap"><div class="bar"></div><div class="board"></div></div></div>
+        <div class="ca-muted" id="eval"></div>
+        <div class="caption">%HINT%</div>
+        <div class="buttons">
+          <button type="button" class="button" id="first">⇤ First</button>
+          <button type="button" class="button" id="prev">‹ Prev</button>
+          <button type="button" class="button primary" id="next">Next ›</button>
+          <button type="button" class="button" id="last">Last ⇥</button>
+        </div>
+        <div class="buttons">
+          <button type="button" class="button" id="prev-error">Your previous error</button>
+          <button type="button" class="button" id="next-error">Your next error</button>
+        </div>
+        <div class="caption">The error buttons stop one move before a mistake or blunder, so the arrow shows the better move.</div>
+        <input type="range" id="slider" min="0" value="0" aria-label="Move">
+      </div>
+      <div style="flex:5 1 0">
+        <div class="card" id="trying" hidden></div>
+        <div class="card" id="position"></div>
+        <div id="moves"></div>
+      </div>
+    </div>
+    <h4>How the game went</h4>
+    <div class="caption">Your chance of winning after each move. Above the middle line you are better. The vertical line is the position on the board.</div>
+    <div class="chart" id="win-chart" style="min-height:380px"></div>
+    <p id="link"></p>
+    <p class="caption" id="foot"></p>
+  </section>
+  <section role="tabpanel" id="progress" aria-labelledby="tab-progress" hidden></section>
+  <section role="tabpanel" id="lessons" aria-labelledby="tab-lessons" hidden></section>
+  <section role="tabpanel" id="stats" aria-labelledby="tab-stats" hidden></section>
+</main>
+</div>
+<noscript>This page needs JavaScript.</noscript>
+<script type="application/json" id="data">%DATA%</script>
+</body>
+</html>

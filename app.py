@@ -3,8 +3,8 @@
     streamlit run app.py
 
 Reads data/analysis.db (written by analyze.py). The "Re-analyze" button uses
-the engine settings in config.toml. build_site.py packages this same file to
-run in the browser on GitHub Pages, where that button is hidden.
+the engine settings in config.toml. build_site.py calls the functions here to
+write the pages of the GitHub Pages site, so wording and charts are the same in both.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import html
 import math
 import re
 import sqlite3
-import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -33,7 +32,6 @@ DB = Path("data/analysis.db")
 CONFIG = Path("config.toml")
 SMALL_SAMPLE = 30  # below this many games, statistics are flagged as noisy
 PRESETS = (10, 25, 50, 100, 200)  # "most recent N games" choices offered in the sidebar
-IN_BROWSER = sys.platform == "emscripten"  # the static site (stlite): no engine available
 
 # Move classes, best to worst: (fill, text colour on that fill, annotation glyph).
 # The glyph means the error classes never rely on colour alone.
@@ -70,6 +68,23 @@ MOTIF_TIP = {
     "missed_pin": "Look for enemy pieces lined up in front of their king or queen.",
     "lost_endgame": "Practise basic endgames: bring your king forward and push passed pawns.",
 }
+# Said about a move tried on a practice position, by lessons.check_guess's answer.
+GUESS_WORDS = {
+    "best": "Yes, {move} is the engine's choice too.",
+    "mate": "{move} is checkmate. That wins on the spot.",
+    "played": "{move} is what you played in the game. Try again.",
+    "other": "{move} is not the engine's first choice. It may still be playable. Try another, or show the answer.",
+}
+# Said about my own moves tried from a position of a game.
+TRY_WORDS = {
+    "mate": "**That is checkmate.**",
+    "draw": "**That is a draw.**",
+    "line": "This is the engine's best line. The blue arrow shows how it goes on.",
+    "line_end": "This is the engine's best line, and its analysis ends here.",
+    "off": "The engine has not looked at this line, so there is no evaluation. Its choice at the start was **{best}**.",
+    "unknown": "The engine has not looked at this line, so there is no evaluation.",
+}
+BOARD_HINT = "Drag a piece, or click it and then a square, to try your own moves for either side."
 # What a blunder cost, from the fall in the engine's evaluation (centipawns, capped at +/-10 pawns a side).
 COSTS = ["A pawn or two", "A knight or bishop", "A rook", "A queen or the game"]
 COST_BINS = [0, 200, 400, 700, float("inf")]
@@ -105,8 +120,7 @@ except Exception:  # a broken config must not take the viewer down
     CFG = analyze.Config()
 T = CFG.thresholds
 
-st.markdown(
-    f"""<style>
+STYLE = f"""
     .block-container {{ padding-top: 2.2rem; }}
     .ca-chip {{ display:inline-flex; align-items:center; gap:6px; margin:0 12px 4px 0; white-space:nowrap;
                font-size:0.88rem; color:{INK}; }}
@@ -120,9 +134,8 @@ st.markdown(
     .ca-moves .m {{ flex:1; padding:1px 6px; border-radius:4px; white-space:nowrap; }}
     .ca-moves .mine {{ font-weight:600; }}
     .ca-moves .now {{ background:{GRID}; outline:1px solid {INK_2}; }}
-    </style>""",
-    unsafe_allow_html=True,
-)
+"""
+st.markdown(f"<style>{STYLE}</style>", unsafe_allow_html=True)
 
 
 # -------------------------------------------------------------------- data
@@ -559,20 +572,16 @@ def tried_panel(start: chess.Board, now: chess.Board, tried: list[chess.Move], e
     st.markdown(f"**You are trying:** {start.variation_san(tried)}")
     following = [move.uci() for move in tried] == engine_line[: len(tried)]
     if now.is_checkmate():
-        st.markdown("**That is checkmate.**")
+        words = TRY_WORDS["mate"]
     elif now.is_stalemate() or now.is_insufficient_material():
-        st.markdown("**That is a draw.**")
-    elif following and len(tried) < len(engine_line):
-        st.markdown("This is the engine's best line. The blue arrow shows how it goes on.")
+        words = TRY_WORDS["draw"]
     elif following:
-        st.markdown("This is the engine's best line, and its analysis ends here.")
+        words = TRY_WORDS["line" if len(tried) < len(engine_line) else "line_end"]
     elif engine_line:
-        best = start.san(chess.Move.from_uci(engine_line[0]))
-        st.markdown(
-            f"The engine has not looked at this line, so there is no evaluation. Its choice at the start was **{best}**."
-        )
+        words = TRY_WORDS["off"].format(best=start.san(chess.Move.from_uci(engine_line[0])))
     else:
-        st.markdown("The engine has not looked at this line, so there is no evaluation.")
+        words = TRY_WORDS["unknown"]
+    st.markdown(words)
     back, leave = st.columns(2)
     back.button("Take back", icon=":material/undo:", on_click=take_back, width="stretch")
     leave.button("Back to the game", icon=":material/close:", on_click=stop_trying, width="stretch", type="primary")
@@ -609,6 +618,10 @@ def go_to(ply: int) -> None:
     stop_trying()
 
 
+def search_limit(game: pd.Series) -> str:
+    return f"depth {int(game['depth'])}" if pd.notna(game["depth"]) else f"{game['time_limit']}s per position"
+
+
 def describe(row: dict, verb: str) -> str:
     """One sentence about a played move. Win chances are stored from your side."""
     name = row["classification"]
@@ -622,6 +635,26 @@ def describe(row: dict, verb: str) -> str:
             f"the engine preferred **{row['best_move_san']}**"
         )
     return text
+
+
+def game_header(game: pd.Series, moves: list[dict]) -> None:
+    result = RESULT_WORD.get(game["my_result"], game["result"])
+    rating = f" ({int(game['opponent_rating'])})" if pd.notna(game["opponent_rating"]) else ""
+    st.subheader(f"{result} vs {game['opponent']}{rating}")
+    opening = " ".join(str(part) for part in (game["eco"], game["opening"]) if part and part != "unknown")
+    st.caption(
+        f"{nice_date(game['played_at'])} · {game['time_class'] or 'unknown'}, {nice_time_control(game['time_control'])}"
+        f" · you played {game['my_color']} · {opening or 'unknown opening'}"
+    )
+    mine_col, theirs_col, quality_col = st.columns([1.2, 1.4, 5], vertical_alignment="center")
+    if pd.notna(game["accuracy"]):
+        mine_col.metric("Your accuracy", f"{game['accuracy']:.0f}%")
+    if pd.notna(game["opponent_accuracy"]):
+        theirs_col.metric("Opponent's accuracy", f"{game['opponent_accuracy']:.0f}%")
+    counts = "".join(chip(name, sum(1 for m in moves if m["mine"] and m["classification"] == name)) for name in CLASSES)
+    quality_col.markdown(
+        f'<div class="ca-muted" style="margin-bottom:4px">Your moves in this game</div>{counts}', unsafe_allow_html=True
+    )
 
 
 def game_verdict(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
@@ -647,6 +680,11 @@ def game_verdict(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> Non
             f"**{verdict}.** Your accuracy was {game['accuracy']:.0f}; your average is {usual:.0f}. "
             f"You played more accurately here than in {beats:.0f}% of your other games."
         )
+    costly_moves(game, moves)
+
+
+def costly_moves(game: pd.Series, moves: list[dict]) -> None:
+    """The moves that cost me most in this game, and the lesson in them."""
     costly = sorted((m for m in moves if m["mine"] and m["win_drop"] >= T.mistake), key=lambda m: -m["win_drop"])[:3]
     if not costly:
         st.markdown("You made no mistakes or blunders in this game.")
@@ -679,24 +717,7 @@ def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
     st.session_state.ply = min(st.session_state.get("ply", 0), last)
     ply = st.session_state.ply
 
-    result = RESULT_WORD.get(game["my_result"], game["result"])
-    rating = f" ({int(game['opponent_rating'])})" if pd.notna(game["opponent_rating"]) else ""
-    st.subheader(f"{result} vs {game['opponent']}{rating}")
-    opening = " ".join(str(part) for part in (game["eco"], game["opening"]) if part and part != "unknown")
-    st.caption(
-        f"{nice_date(game['played_at'])} · {game['time_class'] or 'unknown'}, {nice_time_control(game['time_control'])}"
-        f" · you played {game['my_color']} · {opening or 'unknown opening'}"
-    )
-    mine_col, theirs_col, quality_col = st.columns([1.2, 1.4, 5], vertical_alignment="center")
-    if pd.notna(game["accuracy"]):
-        mine_col.metric("Your accuracy", f"{game['accuracy']:.0f}%")
-    if pd.notna(game["opponent_accuracy"]):
-        theirs_col.metric("Opponent's accuracy", f"{game['opponent_accuracy']:.0f}%")
-    counts = "".join(chip(name, sum(1 for m in moves if m["mine"] and m["classification"] == name)) for name in CLASSES)
-    quality_col.markdown(
-        f'<div class="ca-muted" style="margin-bottom:4px">Your moves in this game</div>{counts}', unsafe_allow_html=True
-    )
-
+    game_header(game, moves)
     game_verdict(game, moves, games)
 
     board, engine_view = position(moves, ply, bool(game["chess960"]))
@@ -735,7 +756,7 @@ def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
         )
         if on_line:
             st.markdown(eval_words(engine_view["eval"], engine_view["mate"]), unsafe_allow_html=True)
-        st.caption("Drag a piece, or click it and then a square, to try your own moves for either side.")
+        st.caption(BOARD_HINT)
         first, prev, nxt, end = st.columns(4)
         first.button(
             "First", icon=":material/first_page:", on_click=go_to, args=(0,), disabled=ply == 0, width="stretch"
@@ -807,14 +828,9 @@ def game_tab(game: pd.Series, moves: list[dict], games: pd.DataFrame) -> None:
         )
         st.altair_chart(win_chart(moves, ply), width="stretch")
 
-    limit = f"depth {int(game['depth'])}" if pd.notna(game["depth"]) else f"{game['time_limit']}s per position"
+    limit = search_limit(game)
     if game["url"]:
         st.link_button("Open this game on chess.com", game["url"], icon=":material/open_in_new:")
-    if IN_BROWSER:
-        st.caption(
-            f"Analysed with {game['engine']}, {limit}. Re-analysis needs Stockfish, so it only works when run locally."
-        )
-        return
     st.divider()
     depth_col, button_col, _ = st.columns([2, 3, 7], vertical_alignment="bottom")
     current = int(game["depth"]) if pd.notna(game["depth"]) else analyze.DEFAULT_DEPTH
@@ -1430,6 +1446,21 @@ def turn_page(key: str, step: int, total: int) -> None:
     st.session_state[key] = (st.session_state.get(key, 0) + step) % total
 
 
+def solution(ex: lessons.Exercise, choices: dict[str, str], arrow: bool) -> list[str]:
+    """The answer to a practice position, and what happened in the game."""
+    happened = f"In the game you played **{ex.move_label} {ex.played}**"
+    if ex.win_before - ex.win_after >= 1:
+        happened += f", and your chance of winning went from {ex.win_before:.0f}% to {ex.win_after:.0f}%"
+    if ex.detail:
+        happened += f": {ex.detail}"
+    return [f"**Best: {ex.best}**{' (blue arrow)' if arrow else ''}. {choices.get(ex.best, '')}.", happened + "."]
+
+
+def source_link(ex: lessons.Exercise) -> str:
+    source = f"From your game on {nice_date(ex.played_at)}"
+    return f"[{source}]({ex.url})" if ex.url else source
+
+
 def practice(key: str, items: list[tuple[str, lessons.Exercise]]) -> None:
     """One position at a time from my own games: pick a move, then see the answer."""
     page = f"practice_{key}"
@@ -1453,29 +1484,19 @@ def practice(key: str, items: list[tuple[str, lessons.Exercise]]) -> None:
             key=guess_key,
         )
         verdict = lessons.check_guess(ex, guess) if guess else None
-        if verdict == "best":
-            st.success(f"Yes, {guess} is the engine's choice too.", icon=":material/check_circle:")
-        elif verdict == "mate":
-            st.success(f"{guess} is checkmate. That wins on the spot.", icon=":material/check_circle:")
-        elif verdict == "played":
-            st.warning(f"{guess} is what you played in the game. Try again.", icon=":material/replay:")
-        elif verdict == "other":
-            st.info(
-                f"{guess} is not the engine's first choice. It may still be playable. Try another, or show the answer.",
-                icon=":material/help:",
-            )
+        if verdict:
+            say, icon = {
+                "best": (st.success, "check_circle"),
+                "mate": (st.success, "check_circle"),
+                "played": (st.warning, "replay"),
+                "other": (st.info, "help"),
+            }[verdict]
+            say(GUESS_WORDS[verdict].format(move=guess), icon=f":material/{icon}:")
         shown = st.toggle("Show the answer", key=f"answer_{key}_{ex.fen}") or verdict in ("best", "mate")
         if shown:
-            pointer = "" if verdict in ("best", "mate") else " (blue arrow)"
-            st.markdown(f"**Best: {ex.best}**{pointer}. {choices.get(ex.best, '')}.")
-            happened = f"In the game you played **{ex.move_label} {ex.played}**"
-            if ex.win_before - ex.win_after >= 1:
-                happened += f", and your chance of winning went from {ex.win_before:.0f}% to {ex.win_after:.0f}%"
-            if ex.detail:
-                happened += f": {ex.detail}"
-            st.markdown(happened + ".")
-        source = f"From your game on {nice_date(ex.played_at)}"
-        st.caption(f"[{source}]({ex.url})" if ex.url else source)
+            for line in solution(ex, choices, arrow=verdict not in ("best", "mate")):
+                st.markdown(line)
+        st.caption(source_link(ex))
         if len(items) > 1:
             back, forward = st.columns(2)
             back.button(
@@ -1620,10 +1641,7 @@ def lessons_tab(plan: list[lessons.Lesson], slips: list[lessons.OpeningSlip], ga
 def main() -> None:
     st.title("Chess analyzer")
     if not DB.exists():
-        if IN_BROWSER:
-            st.info("No analysed games have been published here yet.")
-        else:
-            st.error(f"{DB} not found. Run `python fetch.py <username>` and `python analyze.py` first.")
+        st.error(f"{DB} not found. Run `python fetch.py <username>` and `python analyze.py` first.")
         st.stop()
     stamp = DB.stat().st_mtime
     everything = load_games(stamp)  # newest first
@@ -1687,4 +1705,5 @@ def main() -> None:
         stats_tab(load_stats(stamp, last), games, total)
 
 
-main()
+if __name__ == "__main__":
+    main()
