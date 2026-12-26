@@ -1,10 +1,11 @@
-// Stockfish in the visitor's browser, for moves that were not analysed beforehand. Loaded on first use.
+// Stockfish in the visitor's browser: judges positions that were not analysed beforehand, and moves for the bot.
+// It is loaded on first use.
 
 const FILE = "./engine/stockfish-19-lite-single.js";
-const LIMIT = "go depth 18 movetime 1500";  // whichever comes first; a computer needs about half a second
+const LOOK = "go depth 18 movetime 1500";  // whichever comes first; a computer needs about half a second
 
 let worker = null;  // a promise of the running engine
-let current = null, waiting = null;  // the engine does one position at a time
+let current = null, waiting = null;  // the engine does one job at a time
 const known = new Map();
 
 function start() {
@@ -21,29 +22,32 @@ function start() {
 
 function hear(engine, line) {
   if (!current) return;
-  const info = line.match(/^info depth (\d+) .*?score (cp|mate) (-?\d+)(?! (?:upper|lower)bound).*? pv (.+)/);
+  const info = line.match(/^info depth (\d+) .*?multipv (\d+) score (cp|mate) (-?\d+)(?! (?:upper|lower)bound).*? pv (.+)/);
   if (info) {
-    const [, depth, kind, value, pv] = info;
-    current.found = { depth: +depth, cp: kind === "cp" ? +value : null, mate: kind === "mate" ? +value : null, line: pv.trim().split(" ") };
-    if (!current.dropped) current.onUpdate?.(current.found);
+    const [, depth, rank, kind, value, pv] = info;
+    current.lines[rank - 1] = { depth: +depth, cp: kind === "cp" ? +value : null, mate: kind === "mate" ? +value : null, line: pv.trim().split(" ") };
+    if (!current.dropped) current.onUpdate?.(current.lines[0]);
   }
   if (line.startsWith("bestmove")) {
-    const { fen, found, dropped, resolve } = current;
+    const { lines, dropped, resolve } = current;
     current = null;
-    if (found && !dropped) known.set(fen, found);
-    resolve(dropped ? null : found ?? null);
+    resolve(dropped ? null : { lines: lines.filter(Boolean), best: line.split(" ")[1] });
     if (waiting) { const job = waiting; waiting = null; run(engine, job); }
   }
 }
 
 function run(engine, job) {
   current = job;
-  engine.postMessage(`position fen ${job.fen}`);
-  engine.postMessage(LIMIT);
+  engine.postMessage(`setoption name MultiPV value ${job.many}`);
+  engine.postMessage(`setoption name UCI_LimitStrength value ${!!job.elo}`);
+  if (job.elo) engine.postMessage(`setoption name UCI_Elo value ${job.elo}`);
+  engine.postMessage(`position fen ${job.fen}${job.moves.length ? ` moves ${job.moves.join(" ")}` : ""}`);
+  engine.postMessage(job.go);
 }
 
-/** Forget the position being looked at; its promise gives null. */
+/** Forget what the engine is looking at; that question gives null. */
 export function stop() {
+  asked++;
   waiting?.resolve(null);
   waiting = null;
   if (current && !current.dropped) {
@@ -54,17 +58,24 @@ export function stop() {
 
 let asked = 0;
 /**
- * What the engine thinks of a position, for the side to move: {depth, cp, mate, line}.
- * `onUpdate` hears of it as it looks deeper. A newer question replaces this one, which then gives null.
+ * Ask about a position: {lines: [{depth, cp, mate, line}, ...] best first and for the side to move, best}.
+ * A newer question replaces this one, which then gives null.
  */
-export async function evaluate(fen, onUpdate) {
+export async function ask({ fen, moves = [], go = LOOK, many = 1, elo = 0, onUpdate }) {
   stop();
-  const mine = ++asked;
-  if (known.has(fen)) return known.get(fen);
+  const mine = asked;
   const engine = await start();
   if (mine !== asked) return null;
   return new Promise((resolve) => {
-    const job = { fen, onUpdate, resolve };
+    const job = { fen, moves, go, many, elo, onUpdate, resolve, lines: [] };
     if (current) waiting = job; else run(engine, job);
   });
+}
+
+/** What the engine thinks of a position: {depth, cp, mate, line}. `onUpdate` hears of it as it looks deeper. */
+export async function evaluate(fen, onUpdate) {
+  if (known.has(fen)) { stop(); return known.get(fen); }
+  const found = (await ask({ fen, onUpdate }))?.lines[0] ?? null;
+  if (found) known.set(fen, found);
+  return found;
 }

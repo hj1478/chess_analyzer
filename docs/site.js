@@ -1,137 +1,13 @@
-// The site's behaviour. Statistics, texts and charts were all worked out by build_site.py; this shows them,
-// and runs the parts you can play with: the board, the practice positions, the filters.
-import drawBoard from "board";
+// The site's behaviour. Statistics, texts and charts were all worked out by build_site.py; this shows them, and runs
+// the parts you can play with. The puzzles and overview pages have their own files.
 import { Chess } from "chess";
 import { evaluate, stop as stopEngine } from "engine";
-
-const site = JSON.parse(document.getElementById("data").textContent);
-const $ = (id) => document.getElementById(id);
-const total = site.games.length;
-
-const make = (tag, props = {}, ...children) => {
-  const el = Object.assign(document.createElement(tag), props);
-  el.append(...children);
-  return el;
-};
-
-// Rounds like Python does, so numbers here match those worked out there: 12.5 -> 12, 13.5 -> 14.
-const whole = (x) => (Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : Math.round(x));
-
-const files = {};
-const load = (path) => files[path] ??= fetch(`${path}?v=${site.version}`)
-  .then((answer) => { if (!answer.ok) throw new Error(`${path}: ${answer.status}`); return answer.json(); })
-  .catch((error) => { delete files[path]; throw error; });  // so the next try asks again
-
-const failed = () => make("p", { className: "failed", textContent: "This part could not be loaded. Check your connection and reload the page." });
-
-// ------------------------------------------------------------ board
-
-const SIZE = 45, MARGIN = 15;
-const parse = (uci) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-const PIECES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
-
-const corner = (square, white) => {  // of a square, in the drawing's units
-  const file = square.charCodeAt(0) - 97, rank = square[1] - 1;
-  return [MARGIN + SIZE * (white ? file : 7 - file), MARGIN + SIZE * (white ? 7 - rank : rank)];
-};
-
-function arrowSvg(uci, white) {
-  const middle = (square) => corner(square, white).map((v) => v + SIZE / 2);
-  const [ax, ay] = middle(uci.slice(0, 2)), [bx, by] = middle(uci.slice(2, 4));
-  const length = Math.hypot(bx - ax, by - ay), dx = (bx - ax) / length, dy = (by - ay) / length, head = 0.75 * SIZE;
-  const tip = [bx - dx * 4.5, by - dy * 4.5], neck = [tip[0] - dx * head, tip[1] - dy * head];
-  const side = (s) => `${neck[0] - s * dy * head / 2},${neck[1] + s * dx * head / 2}`;
-  return `<g fill="${site.colors.accent}" stroke="none" opacity=".82" class="arrow"><line x1="${ax}" y1="${ay}" x2="${neck[0]}" y2="${neck[1]}"`
-    + ` stroke="${site.colors.accent}" stroke-width="9"/><polygon points="${tip.join(",")} ${side(1)} ${side(-1)}"/></g>`;
-}
-
-/** Adds an arrow to a board already on the page, without disturbing a piece that is being moved. */
-function addArrow(holder, uci, white) {
-  const svg = holder.querySelector("svg"), drawn = new DOMParser().parseFromString(
-    `<svg xmlns="http://www.w3.org/2000/svg">${arrowSvg(uci, white)}</svg>`, "image/svg+xml").documentElement.firstChild;
-  svg.insertBefore(document.importNode(drawn, true), svg.querySelector(".hit").parentNode.previousSibling);  // under the hints
-}
-
-/** The same drawing python-chess makes: an empty board plus pieces, marked squares and an arrow. */
-function boardSvg(chess, { white, last = [], marks = [], arrow = null }) {
-  const at = (square) => corner(square, white);
-  let svg = site.board.empty[white ? "white" : "black"];
-  for (const square of last)
-    svg = svg.replace(new RegExp(`(class="square (light|dark) ${square}"[^>]*fill=")[^"]*`),
-      (_, before, shade) => before + site.board.last[shade === "light" ? 0 : 1]);
-  let extra = "";
-  for (const square of marks) {
-    const [x, y] = at(square);
-    extra += `<rect x="${x}" y="${y}" width="${SIZE}" height="${SIZE}" fill="#f18a59" fill-opacity=".6"/>`;
-  }
-  for (const piece of chess.board().flat()) {
-    if (!piece) continue;
-    const [x, y] = at(piece.square);
-    extra += `<use href="#${piece.color === "w" ? "white" : "black"}-${PIECES[piece.type]}" transform="translate(${x}, ${y})"/>`;
-  }
-  if (arrow) extra += arrowSvg(arrow, white);
-  return svg.replace("</svg>", extra + "</svg>");
-}
-
-function setBar(holder, { title, parts }) {
-  const bar = holder.querySelector(".bar");
-  bar.title = title;
-  bar.replaceChildren(...parts.map(([share, color]) => { const el = make("div"); el.style.cssText = `flex:${share} 1 0;background:${color}`; return el; }));
-}
-
-let draws = 0;
-function showBoard(holder, chess, { label, size, bar = null, playable = true, onMove, ...look }) {
-  const legal = playable ? chess.moves({ verbose: true }).map((m) => m.from + m.to + (m.promotion ?? "")) : [];
-  drawBoard({
-    data: { svg: boardSvg(chess, look), legal, size, label, bar, turn: ++draws },
-    parentElement: holder,
-    setTriggerValue: (_, uci) => onMove(uci),
-  });
-}
-
-/** The engine's score (for the side to move) as my chance of winning and a label. As win_prob in analyze.py, eval_label in app.py. */
-function fromMySide({ cp, mate }, myMove) {
-  const sign = myMove ? 1 : -1;
-  if (mate !== null) return { win: sign * mate > 0 ? 100 : 0, label: `${sign * mate > 0 ? "+" : "-"}M${Math.abs(mate)}`, mate: sign * mate };
-  const mine = sign * cp;
-  return { win: 100 / (1 + Math.exp(-0.00368208 * mine)), label: `${mine < 0 ? "-" : "+"}${(Math.abs(mine) / 100).toFixed(1)}`, mate: null };
-}
-
-const winBar = (win, white) => {
-  const { mine: light, theirs: dark } = site.colors;
-  return { title: `Your chance of winning ${whole(win)}%`, parts: [[100 - win, white ? dark : light], [win, white ? light : dark]] };
-};
-
-const evalWords = (label, win) => `Engine evaluation <b>${label}</b> from your side · your chance of winning <b>${whole(win)}%</b>`;
-
-// ----------------------------------------------------------- charts
-
-let vega = null;
-const script = (path) => new Promise((resolve, reject) =>
-  document.head.append(make("script", { src: `https://cdn.jsdelivr.net/npm/${path}`, async: false, onload: resolve, onerror: reject })));
-const loadVega = () => vega ??= Promise.all([
-  script("vega@6.4.5/build/vega.min.js"), script("vega-lite@6.4.1/build/vega-lite.min.js"), script("vega-embed@7.5.0/build/vega-embed.min.js"),
-]).then(() => window.vegaEmbed).catch((error) => { vega = null; throw error; });
-
-/** Undoes packed() in page.py: columns back to rows. */
-function unpack(spec) {
-  const datasets = Object.fromEntries(Object.entries(spec.datasets ?? {}).map(([name, { n, columns }]) => [name,
-    Array.from({ length: n }, (_, i) => Object.fromEntries(Object.entries(columns).map(([key, v]) => [key, Array.isArray(v) ? v[i] : v])))]));
-  return { ...structuredClone({ ...spec, datasets: {} }), datasets };
-}
-
-async function drawChart(holder, spec) {
-  try {
-    const embed = await loadVega();
-    if (!holder.isConnected) return null;
-    const font = getComputedStyle(document.body).fontFamily;
-    return (await embed(holder, spec, { actions: false, renderer: "svg", config: { font } })).view;
-  } catch (error) {
-    console.error(error);
-    holder.replaceChildren(failed());
-    return null;
-  }
-}
+import { openPuzzles } from "puzzles";
+import { showOverview } from "overview";
+import {
+  $, site, total, files, load, failed, make, whole, parse, legalChoices, variation, sansOf, isOver,
+  showBoard, addArrow, setBar, winBar, evalWords, fromMySide, drawChart,
+} from "common";
 
 // ------------------------------------------------------ game review
 
@@ -166,21 +42,6 @@ function goTo(to) {
   showGame();
 }
 
-const variation = (fen, sans) => {
-  let [, turn, , , , number] = fen.split(" ");
-  return sans.map((san, i) => {
-    const before = turn === "w" ? `${number}. ` : i ? "" : `${number}... `;
-    if (turn === "b") number++;
-    turn = turn === "w" ? "b" : "w";
-    return before + san;
-  }).join(" ");
-};
-
-const sansOf = (fen, line) => {
-  const chess = new Chess(fen);
-  return line.map((uci) => chess.move(parse(uci)).san);
-};
-
 function showGame() {
   const here = game.positions[ply], count = game.moves.length, mine = game.color === "white";
   const chess = new Chess(game.fens[ply]);
@@ -211,7 +72,7 @@ function showGame() {
     else if (onLine) text = tried.length < here.line.length ? words.line : words.line_end;
     else if (here.line.length) text = words.off.replace("{best}", new Chess(game.fens[ply]).move(parse(here.line[0])).san);
     report.innerHTML = text;
-    if (!chess.isCheckmate() && !chess.isStalemate() && !chess.isInsufficientMaterial() && !(onLine && tried.length < here.line.length))
+    if (!isOver(chess) && !(onLine && tried.length < here.line.length))
       judgeLine(chess, report, text);
     else stopEngine();
     $("trying").replaceChildren(
@@ -224,7 +85,7 @@ function showGame() {
   } else stopEngine();
 
   const said = (i, verb) => `<p>${game.moves[i].said.replace("{verb}", verb)}</p>`;
-  const over = ply === count && !tried.length && (chess.isCheckmate() || chess.isStalemate() || chess.isInsufficientMaterial());
+  const over = ply === count && !tried.length && isOver(chess);
   $("position").innerHTML = (ply ? said(ply - 1, "played") : "<p><b>Start position</b></p>")
     + (ply < count ? said(ply, "then played") : over ? "<p>Game over.</p>" : "")
     + (here.line.length ? `<div class="ca-muted">Engine's best line from here (its first move is the blue arrow)</div><div class="line">${here.words}</div>` : "");
@@ -268,16 +129,20 @@ async function judgeLine(chess, report, fallback) {
   }
 }
 
+let chartWaiting = false;
 async function drawWinChart() {
+  chartWaiting = tab !== "review";  // it takes its width from the page, so it is drawn once that is showing
+  if (chartWaiting) return;
   const file = game, holder = $("win-chart");
   winView = null;
   if (!file.moves.length) return holder.replaceChildren();
   const points = [{ x: 0, win: file.first_win, move: "the start", quality: null },
     ...file.moves.map((m, i) => ({ x: (i + 1) / 2, win: m.win, move: m.label, quality: m.error }))];
-  const text = JSON.stringify(site.winChart).replaceAll('"GAME"', JSON.stringify([0, Math.max(1, file.moves.length / 2)]));
-  const spec = JSON.parse(text);
-  Object.assign(spec.datasets, { points, errors: points.filter((p) => p.quality), now: [{ x: ply / 2 }] });
-  const view = await drawChart(holder, spec);
+  const view = await drawChart(holder, JSON.parse(JSON.stringify(site.winChart)
+    .replaceAll('"GAME"', JSON.stringify([0, Math.max(1, file.moves.length / 2)]))), (spec) => {
+    Object.assign(spec.datasets, { points, errors: points.filter((p) => p.quality), now: [{ x: ply / 2 }] });
+    return spec;
+  });
   if (game !== file) return;  // another game was opened meanwhile, and draws its own
   winView = view; winFor = file;
   if (view) view.data("now", [{ x: ply / 2 }]).runAsync();
@@ -296,21 +161,6 @@ function verdict(entry, among) {
 }
 
 // --------------------------------------------------------- practice
-
-const ORDER = "kqrbnp";
-/** Same as legal_choices in lessons.py: every legal move in plain words. */
-export function legalChoices(chess) {
-  const words = (m) => {
-    if (m.isKingsideCastle()) return "Castle kingside";
-    if (m.isQueensideCastle()) return "Castle queenside";
-    const name = PIECES[m.piece];
-    return `${name[0].toUpperCase()}${name.slice(1)} ${m.from} ${m.captured ? "takes" : "to"} ${m.to}`
-      + (m.promotion ? `, promoting to a ${PIECES[m.promotion]}` : "");
-  };
-  return chess.moves({ verbose: true })
-    .map((m) => ({ san: m.san, uci: m.from + m.to + (m.promotion ?? ""), words: words(m), piece: m.piece, mate: m.san.endsWith("#") }))
-    .sort((a, b) => ORDER.indexOf(a.piece) - ORDER.indexOf(b.piece) || (a.words < b.words ? -1 : 1));
-}
 
 function practice(holder, positions) {
   let index = 0;
@@ -377,7 +227,7 @@ function practice(holder, positions) {
     const squares = tried ? [guess.slice(0, 2), guess.slice(2, 4)] : [];
     if (solved) chess.move(parse(guess));
     showBoard(board, chess, {
-      label: "practice position", size: 440, white: ex.color === "white", playable: !solved,
+      label: "practice position", size: 560, white: ex.color === "white", playable: !solved,
       last: solved ? squares : [], marks: solved ? [] : squares,  // a wrong try goes back, with its squares marked
       arrow: open[index] && !solved ? ex.best : null,
       onMove: (uci) => { guesses[index] = uci; show(); },
@@ -389,19 +239,41 @@ function practice(holder, positions) {
 // ------------------------------------------------------------- tabs
 
 let last = total;  // how many of the most recent games are included
-let tab = "review";
+let tab = "overview";
 const picks = { progress: 0, lessons: 0, stats: 0 };
 const shown = {};  // what each tab is showing, so going back to it keeps your place
 
-async function showTab(focus) {
-  for (const button of $("tabs").children) {
-    const on = button.id === `tab-${tab}`;
-    button.setAttribute("aria-selected", on);
-    button.tabIndex = on ? 0 : -1;
-    if (on && focus) button.focus();
-    $(button.getAttribute("aria-controls")).hidden = !on;
+const TITLES = { overview: `Welcome back, ${site.me}`, puzzles: "Puzzles", review: "Game review", lessons: "Your lessons", progress: "Your progress", stats: "Your statistics" };
+
+/** Puts each heading and what follows it in a panel. */
+function panels(pane) {
+  let body = null;
+  for (const el of [...pane.children]) {
+    if (el.matches("h2")) {
+      const panel = make("section", { className: "panel" });
+      body = make("div", { className: "panel-body" });
+      el.before(panel);
+      panel.append(make("div", { className: "panel-head" }, el), body);
+    } else body?.append(el);
   }
-  if (tab === "review") return;
+}
+
+async function showTab() {
+  for (const link of document.querySelectorAll("nav [data-page]")) {
+    if (link.dataset.page === tab) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+  }
+  for (const name of Object.keys(TITLES)) $(name).hidden = name !== tab;
+  $("title").textContent = TITLES[tab];
+  $("crumb").textContent = tab === "overview" ? "Overview" : TITLES[tab];
+  $("export").hidden = tab !== "overview";
+  stopEngine();  // whatever it was doing was for the page that was left
+  if (tab === "overview") return showOverview(among(), (g) => openGameAt(g, 0));
+  if (tab === "puzzles") return openPuzzles({ last: () => last, openGame: openGameAt });
+  if (tab === "review") {
+    if (tried.length) showGame();  // asks the engine again
+    if (chartWaiting) drawWinChart();
+    return;
+  }
   const name = tab, pane = $(name), want = `${last}/${picks[name]}`;
   if (shown[name] === want) return;
   shown[name] = want;
@@ -411,26 +283,23 @@ async function showTab(focus) {
     if (shown[name] !== want) return;  // something else was picked meanwhile
     const part = saved[name][picks[name]];
     pane.innerHTML = part.html;
+    panels(pane);
     pane.querySelectorAll("[data-practice]").forEach((el) => practice(el, part.practice[el.dataset.practice]));
-    pane.querySelectorAll("[data-chart]").forEach((el) => drawChart(el, unpack(part.charts[el.dataset.chart])));
+    pane.querySelectorAll("[data-chart]").forEach((el) => drawChart(el, part.charts[el.dataset.chart]));
   } catch (error) {
     console.error(error);
     if (shown[name] === want) { delete shown[name]; pane.replaceChildren(failed()); }
   }
 }
 
-$("tabs").onclick = (event) => {
-  const button = event.target.closest("[role=tab]");
-  if (button) { tab = button.getAttribute("aria-controls"); showTab(); }
-};
-$("tabs").onkeydown = (event) => {
-  const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-  if (!step) return;
-  event.stopPropagation();
-  const names = [...$("tabs").children].map((b) => b.getAttribute("aria-controls"));
-  tab = names[(names.indexOf(tab) + step + names.length) % names.length];
-  showTab(true);
-};
+// The slash keeps the browser from scrolling to the element of that name.
+const pageInAddress = () => { const name = location.hash.slice(2); return Object.hasOwn(TITLES, name) ? name : "overview"; };
+function followAddress() {
+  tab = pageInAddress();
+  showTab();
+  scrollTo(0, 0);
+}
+addEventListener("hashchange", followAddress);
 
 document.querySelector("main").addEventListener("click", (event) => {
   const pick = event.target.closest("[data-pick]");
@@ -444,7 +313,7 @@ document.querySelector("main").addEventListener("click", (event) => {
     if (jump.matches(".button")) $("board").scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
   const head = event.target.closest("th button");
-  if (head) sortTable(head.parentElement);
+  if (head && tab !== "overview") sortTable(head.parentElement);  // the overview sorts its own
 });
 
 function sortTable(th) {
@@ -482,8 +351,7 @@ function listGames() {
   $("type").replaceChildren(make("option", { value: "", textContent: "All" }), ...types.map((t) => make("option", { value: t, textContent: t })));
   $("type").value = type;
   $("type-row").hidden = types.length < 2;
-  const search = $("search").value.trim().toLowerCase();
-  let list = all.filter((g) => (!result || g.result === result) && (!type || g.type === type) && nameOf(g).toLowerCase().includes(search));
+  let list = all.filter((g) => (!result || g.result === result) && (!type || g.type === type));
   const none = !list.length;
   if (none) list = all;
   if ($("worst").checked) list = [...list].sort((a, b) => (a.accuracy ?? 999) - (b.accuracy ?? 999));
@@ -492,7 +360,7 @@ function listGames() {
     : `${list.length.toLocaleString("en")} of ${all.length.toLocaleString("en")} games. The percentage is your accuracy.`;
   if (!list.includes(entry)) entry = list[0];
   $("game").value = entry.key;
-  showEntry();
+  return showEntry();
 }
 
 async function showEntry() {
@@ -511,7 +379,7 @@ async function showEntry() {
 
 function include(n) {
   last = n;
-  $("span").textContent = `Played ${site.spans[n]}. Every tab uses only these games.`;
+  $("span").textContent = site.spans[n];
   picks.progress = picks.lessons = 0;
   listGames();
   showTab();
@@ -519,10 +387,11 @@ function include(n) {
 
 $("count").append(
   make("option", { value: total, textContent: `All ${total.toLocaleString("en")} games` }),
-  ...site.presets.map((n) => make("option", { value: n, textContent: `Your last ${n}` })),
+  ...site.presets.map((n) => make("option", { value: n, textContent: `Last ${n} games` })),
   make("option", { value: "other", textContent: "Another number..." }));
 $("number").max = total;
 $("number").value = Math.min(20, total);
+$("search").nextElementSibling.textContent = /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 $("steps").textContent = total > site.every ? `Above ${site.every}, this goes in steps of ${site.step}.` : "";
 function includeNumber() {
   let n = Math.round(+$("number").value) || 1;
@@ -532,7 +401,7 @@ function includeNumber() {
   include(n);
 }
 $("count").onchange = () => {
-  $("exact").hidden = $("count").value !== "other";
+  $("exact").hidden = $("steps").hidden = $("count").value !== "other";
   if ($("count").value === "other") includeNumber(); else include(+$("count").value);
 };
 $("number").onchange = includeNumber;
@@ -543,10 +412,49 @@ $("result").onclick = (event) => {
   for (const other of $("result").children) other.setAttribute("aria-pressed", other === button);
   listGames();
 };
-$("type").onchange = $("worst").onchange = $("search").oninput = listGames;
+$("type").onchange = $("worst").onchange = listGames;
+
+/** Shows a game, at a position in it, whatever the filters were. */
+async function openGameAt(which, at) {
+  entry = which;
+  result = ""; $("type").value = ""; $("worst").checked = false;
+  for (const button of $("result").children) button.setAttribute("aria-pressed", button.dataset.result === "");
+  if (tab !== "review") { tab = "review"; history.pushState(null, "", "#/review"); showTab(); scrollTo(0, 0); }
+  await listGames();
+  if (entry === which && game === await load(`games/${which.key}.json`).catch(() => null)) goTo(at);
+}
+
+// ---- search, in the bar at the top
+const results = $("results");
+function search() {
+  const words = $("search").value.trim().toLowerCase();
+  const found = words ? among().filter((g) => nameOf(g).toLowerCase().includes(words)) : [];
+  results.hidden = !words;
+  results.replaceChildren(...found.slice(0, 8).map((g) => make("button", { type: "button", textContent: nameOf(g), onclick: () => { closeSearch(); openGameAt(g, 0); } })),
+    make("p", { className: "caption", textContent: found.length > 8 ? `${found.length} games. Keep typing to narrow it down.` : found.length ? "" : "No games match." }));
+}
+function closeSearch() { results.hidden = true; $("search").value = ""; $("search").blur(); }
+$("search").oninput = $("search").onfocus = search;
+$("search").onkeydown = (event) => {
+  if (event.key === "Escape") closeSearch();
+  if (event.key === "Enter") results.querySelector("button")?.click();
+  if (event.key === "ArrowDown") { event.preventDefault(); results.querySelector("button")?.focus(); }
+};
+results.onkeydown = (event) => {
+  const step = { ArrowDown: "nextElementSibling", ArrowUp: "previousElementSibling" }[event.key];
+  if (event.key === "Escape") return closeSearch();
+  if (!step) return;
+  event.preventDefault();
+  (document.activeElement[step]?.matches("button") ? document.activeElement[step] : $("search")).focus();
+};
+document.addEventListener("pointerdown", (event) => { if (!event.target.closest(".search")) results.hidden = true; });
+document.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); $("search").focus(); }
+});
+
 $("game").onchange = () => { entry = site.games.find((g) => g.key === $("game").value); showEntry(); };
 
-if (matchMedia("(max-width: 1000px)").matches) $("side").open = false;
+tab = pageInAddress();
 include(total);
-// With the page up, fetch what the other tabs need, so they open at once.
+// With the page up, fetch what the other pages need, so they open at once.
 (window.requestIdleCallback ?? setTimeout)(() => load(`last/${total}.json`).catch(() => {}));

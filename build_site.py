@@ -34,6 +34,20 @@ import lessons  # noqa: E402
 import patterns  # noqa: E402
 from page import Page, markdown, rounded  # noqa: E402
 
+# The site's look: black on white, grey for whatever is being compared with. Colour is left for grades and results.
+app.SERIES = ["#1a1a1a", "#949290", "#17996b"]
+app.TREND = ["#949290", "#1a1a1a"]
+app.BOARD_COLORS = {
+    "square light": "#efeeec",
+    "square dark": "#b5b2ae",
+    "square light lastmove": "#efe3a0",
+    "square dark lastmove": "#d3c273",
+    "margin": "#ffffff",
+    "coord": "#8a8784",
+}
+ARROW = "#257de0"  # the texts call it the blue arrow
+
+MODULES = ["board", "chess", "engine", "common", "bot", "overview", "puzzles"]  # what site.js is made of
 WEB = Path(__file__).resolve().parent / "web"
 EVERY = 100  # up to this many recent games, every number is available...
 STEP = 10  # ...and above it, every tenth
@@ -119,6 +133,7 @@ def selection(last: int, total: int) -> str:
         {
             "progress": choices_of("kind", app.progress_tab, games),
             "lessons": choices_of("lesson", app.lessons_tab, plan, slips, last),
+            "top": plan[0].text.title if plan else None,
             "stats": [write_with(Page(), app.stats_tab, stats, games, total).result()],
         }
     )
@@ -212,7 +227,56 @@ def win_chart(moves: list[dict]) -> dict:
     return json.loads(text)
 
 
+# --------------------------------------------------------------- puzzles
+
+LONGEST_MATE = 5  # forced checkmates up to this many moves are played out to the end
+
+
+def own_puzzle(row: dict) -> dict | None:
+    """The puzzle in one of my moves: a blunder or a missed quick checkmate, else None."""
+    mate = row["mate_before"] if row["mate_before"] and 0 < row["mate_before"] <= LONGEST_MATE else None
+    missed_mate = mate is not None and not (row["mate_after"] is not None and row["mate_after"] >= 0)
+    line = (row["best_line"] or "").split()
+    if (row["classification"] != "Blunder" and not missed_mate) or not line or line[0] == row["uci"]:
+        return None
+    tagged = patterns.tag_move({**row, "force": True})
+    whole_mate = 2 * mate - 1 if mate else 0
+    return {
+        "ply": row["ply"],
+        "fen": row["fen"],
+        "line": line[:whole_mate] if mate and len(line) >= whole_mate else line[:1],
+        "mate": mate,
+        "played": app.move_label(row),
+        "best": row["best_move_san"],
+        "win": [round(row["win_before"], 1), round(row["win_after"], 1)],
+        "motif": tagged[0] if tagged else None,
+        "detail": tagged[1] if tagged else "",
+    }
+
+
+def my_puzzles(games) -> dict:
+    """The puzzles in my own games, newest game first."""
+    place = {game_id: i for i, game_id in enumerate(games["id"])}
+    came_from = {}  # the move that led to each position
+    for game_id, i in place.items():
+        for row in app.load_moves.__wrapped__(game_id, 0):
+            came_from[i, row["ply"] + 1] = row["uci"]
+    puzzles = []
+    for row in patterns.load_rows(app.DB):
+        if puzzle := own_puzzle(row):
+            game = place[row["game_id"]]
+            puzzles.append({"game": game, "prev": came_from.get((game, row["ply"])), **puzzle})
+    puzzles.sort(key=lambda p: (p["game"], p["ply"]))
+    found = {p["motif"] for p in puzzles}
+    return {"motifs": {m: name for m, name in patterns.MOTIFS.items() if m in found}, "puzzles": puzzles}
+
+
 # ------------------------------------------------------------------ page
+
+
+def newest_player(games) -> str:
+    game = games.iloc[0]
+    return game["white"] if game["my_color"] == "white" else game["black"]
 
 
 def board_parts() -> dict:
@@ -279,6 +343,12 @@ def main(argv: list[str] | None = None) -> int:
                 "opponent": game["opponent"],
                 "accuracy": None if app.pd.isna(game["accuracy"]) else round(game["accuracy"], 4),
                 "type": game["time_class"],
+                "day": (game["played_at"] or "")[:10],
+                "theirs": None if app.pd.isna(game["opponent_accuracy"]) else round(game["opponent_accuracy"], 1),
+                "blunders": int(game["blunders"]),
+                "rating": None if app.pd.isna(game["my_rating"]) else int(game["my_rating"]),
+                "strength": None if app.pd.isna(game["opponent_rating"]) else int(game["opponent_rating"]),
+                "opening": game["opening"] or "",
             }
         )
         if not longest:
@@ -287,9 +357,12 @@ def main(argv: list[str] | None = None) -> int:
         spans[n] = app.date_span(games["played_at"].iloc[n - 1], games["played_at"].iloc[0])
 
     (out / "board.js").write_text(chessboard.JS, encoding="utf-8")
-    for name in ("site.js", "chess.js", "engine.js"):
-        shutil.copy(WEB / name, out / name)
-    shutil.copytree(WEB / "engine", out / "engine")
+    for file in WEB.glob("*.js"):
+        shutil.copy(file, out / file.name)
+    for folder in ("engine", "fonts", "puzzles"):
+        shutil.copytree(WEB / folder, out / folder)
+    mine = my_puzzles(games)
+    (out / "puzzles" / "mine.json").write_text(dumps(mine), encoding="utf-8")
     digest = hashlib.sha1()
     for file in sorted(out.rglob("*.js*")):
         digest.update(file.read_bytes())
@@ -297,6 +370,12 @@ def main(argv: list[str] | None = None) -> int:
 
     data = {
         "version": version,
+        "me": newest_player(games),
+        "puzzles": {
+            "mine": len(mine["puzzles"]),
+            "motifs": mine["motifs"],
+            "themes": json.loads((WEB / "puzzles" / "themes.json").read_text(encoding="utf-8")),
+        },
         "games": listing,
         "spans": spans,
         "presets": [n for n in app.PRESETS if n < total],
@@ -311,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
             "try": {k: markdown(v) for k, v in app.TRY_WORDS.items()},
             "hint": app.BOARD_HINT,
         },
-        "colors": {"accent": app.SERIES[0], "mine": "#f4f4f4", "theirs": "#3a3a3a"},
+        "colors": {"arrow": ARROW, "mine": "#f4f4f4", "theirs": "#3a3a3a"},
     }
     text = (WEB / "index.html").read_text(encoding="utf-8")
     for name, value in {
@@ -319,6 +398,10 @@ def main(argv: list[str] | None = None) -> int:
         "%VERSION%": version,
         "%PIECES%": data["board"].pop("pieces"),
         "%TOTAL%": f"{total:,}",
+        "%ME%": html.escape(data["me"]),
+        "%INITIAL%": html.escape(data["me"][0].upper()),
+        "%IMPORTS%": ", ".join(f'"{name}": "./{name}.js?v={version}"' for name in MODULES),
+        "%PRELOADS%": "\n".join(f'<link rel="modulepreload" href="./{name}.js?v={version}">' for name in MODULES),
         "%HINT%": html.escape(app.BOARD_HINT),
         "%DATA%": dumps(data).replace("<", "\\u003c"),  # so no text in it can end the script element
     }.items():

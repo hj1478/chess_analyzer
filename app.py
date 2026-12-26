@@ -105,6 +105,7 @@ INK_2 = "#9c9c9c" if DARK else "#666666"
 GRID = "#303030" if DARK else "#e7e7e7"
 TINT = "#14263a" if DARK else "#eef5fd"  # background of the answer boxes
 SERIES = ["#338ced", "#e76624", "#00a888"] if DARK else ["#257de0", "#f47230", "#00b894"]
+TREND = SERIES[:2]  # the moving average, and the trendline through it
 BOARD_COLORS = {
     "square light": "#e9edf0",
     "square dark": "#8fa5b3",
@@ -407,7 +408,7 @@ def trend_chart(values: list[float], dates: list[str], title: str, fmt: str = ".
     scale = alt.Scale(domain=[max(0, low - pad), high + pad], nice=True, zero=False)
     color = alt.Color(
         "series:N",
-        scale=alt.Scale(domain=names, range=[SERIES[0], SERIES[1]]),
+        scale=alt.Scale(domain=names, range=TREND),
         title=None,
         legend=alt.Legend(orient="top", symbolStrokeWidth=3),
     )

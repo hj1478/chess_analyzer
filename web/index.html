@@ -5,59 +5,193 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chess analyzer</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♟️</text></svg>">
+<link rel="preload" href="./fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="./fonts/geist-mono.woff2" as="font" type="font/woff2" crossorigin>
 <style>%STYLE%</style>
-<script type="importmap">{"imports": {"board": "./board.js?v=%VERSION%", "chess": "./chess.js?v=%VERSION%", "engine": "./engine.js?v=%VERSION%"}}</script>
-<link rel="modulepreload" href="./board.js?v=%VERSION%">
-<link rel="modulepreload" href="./chess.js?v=%VERSION%">
-<link rel="modulepreload" href="./engine.js?v=%VERSION%">
+<script type="importmap">{"imports": {%IMPORTS%}}</script>
+%PRELOADS%
 <script type="module" src="./site.js?v=%VERSION%"></script>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>%PIECES%</defs></svg>
-<div class="page">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>%PIECES%
+<g id="i-home"><path d="M2.5 7 8 2.5 13.5 7v6.5h-4v-4h-3v4h-4z"/></g>
+<g id="i-puzzle"><path d="M2.5 5.5h3a1.7 1.7 0 1 1 3 0h3v3a1.7 1.7 0 1 1 0 3v2h-9z"/></g>
+<g id="i-board"><path d="M2.5 2.5h11v11h-11zM8 2.5v11M2.5 8h11"/></g>
+<g id="i-book"><path d="M8 4C6.5 2.8 4.5 2.5 2.5 2.500v10c2 0 4 .3 5.5 1.5 1.5-1.2 3.5-1.5 5.5-1.500v-10C11.5 2.5 9.5 2.8 8 4zM8 4v10"/></g>
+<g id="i-trend"><path d="M2 12 6 7.5 9 10l5-6M10.5 4H14v3.5"/></g>
+<g id="i-bars"><path d="M3.5 13.500v-5M8 13.500v-11M12.5 13.500v-7"/></g>
+<g id="i-search"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/></g>
+<g id="i-file"><path d="M3.5 2h6l3 3v9h-9zM8 6.500v5M5.8 9.5 8 11.700l2.2-2.2"/></g>
+<g id="i-bulb"><path d="M6 11.500h4M6.5 13.800h3M5.8 9.500a4 4 0 1 1 4.4 0v2H5.800z"/></g>
+</defs></svg>
+<div class="shell">
 <aside>
-  <details open id="side">
-  <summary>Choose games</summary>
-  <h3>Games to analyse</h3>
-  <label for="count">How many</label>
-  <select id="count" title="Counted back from your most recent game."></select>
-  <div id="exact" hidden>
-    <label for="number">Most recent games</label>
-    <input id="number" type="number" min="1" value="20" inputmode="numeric">
-    <p class="caption" id="steps"></p>
-  </div>
-  <p class="caption" id="span"></p>
-  <hr>
-  <h3>Pick a game</h3>
-  <div class="label" id="result-label">Result</div>
-  <div class="kinds" id="result" role="group" aria-labelledby="result-label">
-    <button type="button" data-result="" aria-pressed="true">All</button>
-    <button type="button" data-result="win" aria-pressed="false">Won</button>
-    <button type="button" data-result="draw" aria-pressed="false">Drew</button>
-    <button type="button" data-result="loss" aria-pressed="false">Lost</button>
-  </div>
-  <div id="type-row"><label for="type">Type</label><select id="type"></select></div>
-  <label class="check"><input type="checkbox" id="worst"> Worst accuracy first</label>
-  <label for="search">Search</label>
-  <input id="search" type="search" placeholder="Opponent or date" autocomplete="off">
-  <label for="game">Game</label>
-  <select id="game"></select>
-  <p class="caption" id="found"></p>
-  </details>
+  <div class="brand"><span class="mark" aria-hidden="true">♞</span><span><small>chess.com games</small><b>Chess analyzer</b></span></div>
+  <nav aria-label="Pages">
+    <h2>Main menu</h2>
+    <a href="#/overview" data-page="overview"><svg viewBox="0 0 16 16"><use href="#i-home"/></svg>Overview</a>
+    <a href="#/puzzles" data-page="puzzles"><svg viewBox="0 0 16 16"><use href="#i-puzzle"/></svg>Puzzles</a>
+    <a href="#/review" data-page="review"><svg viewBox="0 0 16 16"><use href="#i-board"/></svg>Game review</a>
+    <h2>Improve</h2>
+    <a href="#/lessons" data-page="lessons"><svg viewBox="0 0 16 16"><use href="#i-book"/></svg>Your lessons</a>
+    <a href="#/progress" data-page="progress"><svg viewBox="0 0 16 16"><use href="#i-trend"/></svg>Your progress</a>
+    <a href="#/stats" data-page="stats"><svg viewBox="0 0 16 16"><use href="#i-bars"/></svg>Your statistics</a>
+  </nav>
+  <a class="user" href="https://www.chess.com/member/%ME%" target="_blank" rel="noopener"><span class="avatar" aria-hidden="true">%INITIAL%</span><span><b>%ME%</b><small>chess.com profile</small></span></a>
 </aside>
 <main>
-  <h1>Chess analyzer</h1>
-  <div role="tablist" id="tabs">
-    <button type="button" role="tab" id="tab-review" aria-controls="review" aria-selected="true">Game review</button>
-    <button type="button" role="tab" id="tab-progress" aria-controls="progress" aria-selected="false" tabindex="-1">Your progress</button>
-    <button type="button" role="tab" id="tab-lessons" aria-controls="lessons" aria-selected="false" tabindex="-1">Your lessons</button>
-    <button type="button" role="tab" id="tab-stats" aria-controls="stats" aria-selected="false" tabindex="-1">Your statistics</button>
+  <header>
+    <div class="crumbs"><span>Chess analyzer</span> <i aria-hidden="true">›</i> <b id="crumb">Overview</b></div>
+    <div class="search">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="search" type="search" placeholder="Search your games..." aria-label="Search your games by opponent, date or result" autocomplete="off">
+      <kbd aria-hidden="true">Ctrl K</kbd>
+      <div id="results" hidden></div>
+    </div>
+  </header>
+  <div class="heading">
+    <h1 id="title">Welcome back, %ME%</h1>
+    <div class="controls">
+      <span class="caption" id="span"></span>
+      <label for="count" class="hush">Games to analyse</label>
+      <select id="count" title="Games to analyse, counted back from your most recent one. Every page uses only these."></select>
+      <span id="exact" hidden><label for="number" class="hush">Most recent games</label><input id="number" type="number" min="1" value="20" inputmode="numeric"></span>
+      <button type="button" class="button primary" id="export"><svg viewBox="0 0 16 16" aria-hidden="true"><use href="#i-file"/></svg>Export CSV</button>
+    </div>
+    <p class="caption" id="steps" hidden></p>
   </div>
-  <section role="tabpanel" id="review" aria-labelledby="tab-review">
-    <div id="head"></div>
-    <div class="ca-answer" id="verdict" hidden></div>
-    <div id="costly"></div>
-    <div class="cols">
+
+  <section id="overview">
+    <div class="tiles" id="o-tiles"></div>
+    <div class="split">
+      <div class="panel">
+        <div class="panel-head"><h2>Games played</h2></div>
+        <div class="panel-body">
+          <div class="bar-row">
+            <div class="legend"><span><i class="key won"></i>Won</span><span><i class="key played"></i>Lost or drawn</span></div>
+            <div class="kinds" id="o-period" role="group" aria-label="Show games per">
+              <button type="button" value="day" aria-pressed="true">Daily</button><button type="button" value="week" aria-pressed="false">Weekly</button><button type="button" value="month" aria-pressed="false">Monthly</button>
+            </div>
+          </div>
+          <div class="plot" id="o-matrix"></div>
+          <p class="caption" id="o-unit"></p>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Accuracy, last 20 games</h2></div>
+        <div class="panel-body">
+          <div class="value"><span id="o-average"></span><small id="o-theirs"></small></div>
+          <a class="tip-row" href="#/lessons"><svg viewBox="0 0 16 16" aria-hidden="true"><use href="#i-bulb"/></svg><span>Work on: <b id="o-lesson"></b></span><i aria-hidden="true">›</i></a>
+          <div class="plot" id="o-lately"></div>
+          <div class="legend"><span><i class="key won"></i>You</span><span><i class="key played"></i>Your opponent</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Recent games</h2>
+        <div class="kinds" id="o-result" role="group" aria-label="Result">
+          <button type="button" value="" aria-pressed="true">All</button><button type="button" value="win" aria-pressed="false">Won</button><button type="button" value="draw" aria-pressed="false">Drew</button><button type="button" value="loss" aria-pressed="false">Lost</button>
+        </div>
+      </div>
+      <div class="table flat"><table>
+        <thead><tr id="o-head">
+          <th data-by="day"><button type="button">Date</button></th><th data-by="opponent"><button type="button">Opponent</button></th>
+          <th data-by="word"><button type="button">Result</button></th><th data-by="type"><button type="button">Type</button></th>
+          <th data-by="accuracy" class="num"><button type="button">Accuracy</button></th><th data-by="blunders" class="num"><button type="button">Blunders</button></th>
+          <th data-by="opening"><button type="button">Opening</button></th><th><span class="hush">Open</span></th>
+        </tr></thead>
+        <tbody id="o-rows"></tbody>
+      </table></div>
+      <div class="panel-foot"><span class="caption" id="o-listed"></span><button type="button" class="button small" id="o-more">Show more</button></div>
+    </div>
+  </section>
+
+  <section id="puzzles" hidden>
+    <div class="arena">
+      <div class="panel stage"><div class="panel-body">
+        <div class="bar-row"><b id="p-title">Puzzle</b><span class="side" id="p-side"></span></div>
+        <div id="p-board"><div class="wrap"><div class="bar"></div><div class="board"></div></div></div>
+        <div class="ca-muted" id="p-eval"></div>
+      </div></div>
+      <div class="rail">
+        <div class="panel">
+          <div class="panel-head"><h2>This puzzle</h2></div>
+          <div class="panel-body">
+            <div class="note plain" id="p-message" role="status">Loading...</div>
+            <div class="buttons wrapping" id="p-buttons"></div>
+            <button type="button" class="button wide" id="p-next">Next puzzle</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Play the bot from here</h2></div>
+          <div class="panel-body">
+            <div class="bar-row"><label for="p-strength">Bot strength</label><b id="p-strength-name"></b></div>
+            <input type="range" id="p-strength" min="1" max="9" value="3">
+            <p class="caption" id="p-strength-note"></p>
+            <button type="button" class="button primary wide" id="p-play">Keep playing against the bot</button>
+            <label class="check"><input type="checkbox" id="p-judge"> Show who is winning while I play</label>
+            <p class="caption" id="p-play-note"></p>
+            <div class="label">Moves</div>
+            <div class="line" id="p-moves"></div>
+            <button type="button" class="button wide" id="p-open">Open this game in Game review</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Which puzzles</h2></div>
+          <div class="panel-body">
+            <div class="kinds full" id="p-source" role="group" aria-label="Where puzzles come from">
+              <button type="button" value="mine">From my games</button><button type="button" value="lichess">General puzzles</button>
+            </div>
+            <div id="p-mine">
+              <label for="p-motif">Kind of mistake</label>
+              <select id="p-motif"><option value="">All of my mistakes</option></select>
+            </div>
+            <div id="p-general">
+              <div class="label">Level</div>
+              <div class="kinds full" id="p-level" role="group" aria-label="Level">
+                <button type="button" value="easy">Easy</button><button type="button" value="medium">Medium</button><button type="button" value="hard">Hard</button><button type="button" value="expert">Expert</button>
+              </div>
+              <label for="p-theme">Theme</label>
+              <select id="p-theme"><option value="">All themes</option></select>
+              <p class="caption">From the free <a href="https://database.lichess.org/#puzzles" target="_blank" rel="noopener">Lichess puzzle collection</a>.</p>
+            </div>
+            <label class="check"><input type="checkbox" id="p-fresh"> Only puzzles I have not solved</label>
+            <p class="caption" id="p-count"></p>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>Your score</h2></div>
+          <div class="panel-body trio">
+            <div><span class="label">Solved</span><b id="p-solved">0</b></div>
+            <div><span class="label">First try</span><b id="p-clean">-</b></div>
+            <div><span class="label">Streak</span><b id="p-streak">0</b> <small id="p-best"></small></div>
+          </div>
+          <p class="caption foot">Kept in this browser only.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="review" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Pick a game</h2></div>
+      <div class="panel-body picker">
+        <div class="grow"><label for="game">Game</label><select id="game"></select></div>
+        <div><div class="label" id="result-label">Result</div>
+          <div class="kinds" id="result" role="group" aria-labelledby="result-label">
+            <button type="button" data-result="" aria-pressed="true">All</button><button type="button" data-result="win" aria-pressed="false">Won</button><button type="button" data-result="draw" aria-pressed="false">Drew</button><button type="button" data-result="loss" aria-pressed="false">Lost</button>
+          </div></div>
+        <div id="type-row"><label for="type">Type</label><select id="type"></select></div>
+        <label class="check"><input type="checkbox" id="worst"> Worst accuracy first</label>
+        <p class="caption" id="found"></p>
+      </div>
+    </div>
+    <div class="panel"><div class="panel-body">
+      <div id="head"></div>
+      <div class="ca-answer" id="verdict" hidden></div>
+      <div id="costly"></div>
+    </div></div>
+    <div class="panel"><div class="panel-body cols">
       <div style="flex:6 1 0">
         <div id="board"><div class="wrap"><div class="bar"></div><div class="board"></div></div></div>
         <div class="ca-muted" id="eval"></div>
@@ -80,19 +214,23 @@
         <div class="card" id="position"></div>
         <div id="moves"></div>
       </div>
+    </div></div>
+    <div class="panel">
+      <div class="panel-head"><h2>How the game went</h2></div>
+      <div class="panel-body">
+        <div class="caption">Your chance of winning after each move. Above the middle line you are better. The vertical line is the position on the board.</div>
+        <div class="chart" id="win-chart" style="min-height:380px"></div>
+        <p id="link"></p>
+        <p class="caption" id="foot"></p>
+      </div>
     </div>
-    <h4>How the game went</h4>
-    <div class="caption">Your chance of winning after each move. Above the middle line you are better. The vertical line is the position on the board.</div>
-    <div class="chart" id="win-chart" style="min-height:380px"></div>
-    <p id="link"></p>
-    <p class="caption" id="foot"></p>
-    <p class="caption">Moves you try yourself are judged in your browser by
-      <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener">Stockfish.js 19</a>
-      (<a href="./engine/Copying.txt" target="_blank">GPL v3</a>).</p>
   </section>
-  <section role="tabpanel" id="progress" aria-labelledby="tab-progress" hidden></section>
-  <section role="tabpanel" id="lessons" aria-labelledby="tab-lessons" hidden></section>
-  <section role="tabpanel" id="stats" aria-labelledby="tab-stats" hidden></section>
+  <section id="lessons" hidden></section>
+  <section id="progress" hidden></section>
+  <section id="stats" hidden></section>
+  <footer class="caption">Live answers and the bot run in your browser with
+    <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener">Stockfish.js 19</a>
+    (<a href="./engine/Copying.txt" target="_blank">GPL v3</a>). Everything you see is based on %TOTAL% games.</footer>
 </main>
 </div>
 <noscript>This page needs JavaScript.</noscript>
