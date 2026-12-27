@@ -1,5 +1,5 @@
 // The first page: the numbers that matter, how much you play and win, and your latest games.
-import { $, site, load, make, whole } from "common";
+import { $, site, make, whole } from "common";
 
 const NS = "http://www.w3.org/2000/svg";
 const draw = (tag, attributes, ...children) => {
@@ -40,25 +40,16 @@ function tips(holder, svg, find) {
 // ------------------------------------------------------------- tiles
 
 const SPAN = 50;  // games in each half of a "lately, against before" comparison
-const BARS = 9;
 
-function tile(name, value, unit, list, read, better, digits, points = "") {
+function tile(name, value, list, read, better, digits, points = "") {
   // list: newest first; read: a number from some games, or null
   const now = read(list.slice(0, SPAN)), before = list.length >= 2 * SPAN ? read(list.slice(SPAN, 2 * SPAN)) : null;
-  let note = make("span", { textContent: `Needs ${2 * SPAN} games to compare` });
+  let note = "";
   if (now !== null && before !== null) {
     const change = +(now - before).toFixed(digits), good = change * better > 0;
-    note = make("span", {}, make("b", { className: change === 0 ? "" : good ? "up" : "down", textContent: `${change > 0 ? "+" : change < 0 ? "−" : ""}${Math.abs(change).toFixed(digits)}${points}` }),
-      ` last ${SPAN} vs ${SPAN} before`);
+    note = make("small", { className: change === 0 ? "" : good ? "up" : "down", textContent: `${change > 0 ? "+" : change < 0 ? "−" : ""}${Math.abs(change).toFixed(digits)}${points}` });
   }
-  const size = Math.max(1, Math.min(10, Math.floor(list.length / BARS))), bars = [];
-  for (let i = Math.min(BARS, Math.floor(list.length / size)) - 1; i >= 0; i--) bars.push(read(list.slice(i * size, (i + 1) * size)) ?? 0);
-  const low = Math.min(...bars), high = Math.max(...bars);
-  const small = make("div", { className: "spark", title: `Each bar is ${size === 1 ? "a game" : `${size} games`}, the newest on the right` },
-    ...bars.map((v) => { const bar = make("i"); bar.style.height = `${high > low ? 25 + 75 * (v - low) / (high - low) : 60}%`; return bar; }));
-  return make("div", { className: "metric card" }, make("div", { className: "top" },
-    make("div", {}, make("div", { className: "label", textContent: name }), make("div", { className: "value" }, value, unit ? make("small", { textContent: unit }) : "")), small),
-  make("div", { className: "delta" }, note));
+  return make("div", { className: "metric card" }, make("div", { className: "label", textContent: name }), make("div", { className: "value" }, value, note));
 }
 
 function tiles() {
@@ -67,11 +58,12 @@ function tiles() {
   const won = (list) => (list.length ? 100 * list.filter((g) => g.result === "win").length / list.length : null);
   const show = (v, digits = 0) => (v === null ? "-" : digits ? v.toFixed(digits) : `${whole(v)}`);
   $("o-tiles").replaceChildren(
-    ...(type ? [tile(`${type} rating`, `${rated[0].rating}`, "now", rated, average("rating"), 1, 0)] : []),
-    tile("Games won", `${show(won(games))}%`, `${games.filter((g) => g.result === "win").length.toLocaleString("en")} of ${games.length.toLocaleString("en")}`, games, won, 1, 0, " points"),
-    tile("Accuracy", show(average("accuracy")(games)), "out of 100", games, average("accuracy"), 1, 1),
-    tile("Blunders per game", show(average("blunders")(games), 1), "", games, average("blunders"), -1, 1),
+    ...(type ? [tile(`${type} rating`, `${rated[0].rating}`, rated, average("rating"), 1, 0)] : []),
+    tile("Games won", `${show(won(games))}%`, games, won, 1, 0, " points"),
+    tile("Accuracy", `${show(average("accuracy")(games))}${average("accuracy")(games) === null ? "" : "%"}`, games, average("accuracy"), 1, 1),
+    tile("Blunders per game", show(average("blunders")(games), 1), games, average("blunders"), -1, 1),
   );
+  $("o-compare").textContent = games.length >= 2 * SPAN ? `Coloured numbers: your last ${SPAN} games against the ${SPAN} before.` : "";
 }
 
 // ----------------------------------------------- games played and won
@@ -133,7 +125,7 @@ function matrix() {
     const when = period === "day" ? words(p.start, true) : period === "week" ? `${words(p.start)} to ${words(p.end)}` : `${MONTHS[new Date(p.start).getUTCMonth()]} ${new Date(p.start).getUTCFullYear()}`;
     return { x: LEFT + (i * wide + block / 2) * CELL, bottom: height, html: `<div>${when}: ${p.games ? `won ${whole(winRate(p))}%` : "no games"}</div><p><i class="key win"></i>Won <b>${p.win}</b></p><p><i class="key draw"></i>Drew <b>${p.draw}</b></p><p><i class="key loss"></i>Lost <b>${p.loss}</b></p>` };
   });
-  $("o-unit").textContent = `${unit === 1 ? "Each square is one game" : `Each square is about ${unit} games`}. The percentage is how many you won.${days < all ? ` Showing the last ${days} ${period}s.` : ""}`;
+  $("o-unit").textContent = `${days < all ? `Last ${days} ${period}s. ` : ""}${unit === 1 ? "Each square is one game" : `Each square is about ${unit} games`}; the percentage is how many you won.`;
 }
 
 // -------------------------------------------------- last twenty games
@@ -181,13 +173,12 @@ function table() {
     });
   }
   const text = (textContent, className = "") => make("td", { textContent, className });
-  $("o-rows").replaceChildren(...list.slice(0, shown).map((g) => make("tr", {},
+  $("o-rows").replaceChildren(...list.slice(0, shown).map((g) => make("tr", { onclick: () => open(g) },
     text(g.date), make("td", {}, make("b", { textContent: g.opponent }), g.strength === null ? "" : make("span", { className: "soft", textContent: ` ${g.strength}` })),
-    make("td", {}, make("span", { className: `pill ${g.result}`, textContent: g.word })), text(g.type ?? ""),
+    make("td", {}, make("span", { className: `pill ${g.result}`, textContent: g.word })),
     text(g.accuracy === null ? "-" : `${whole(g.accuracy)}`, "num"), text(`${g.blunders}`, "num"), text(g.opening, "wide"),
-    make("td", {}, make("button", { type: "button", className: "button small", textContent: "Review", ariaLabel: `Review the game against ${g.opponent}, ${g.date}`, onclick: () => open(g) })))));
+    make("td", {}, make("button", { type: "button", className: "go", textContent: "›", ariaLabel: `Review the game against ${g.opponent}, ${g.date}` })))));
   $("o-more").hidden = list.length <= shown;
-  $("o-listed").textContent = `${Math.min(shown, list.length).toLocaleString("en")} of ${list.length.toLocaleString("en")} games`;
   for (const th of $("o-head").children) th.ariaSort = th.dataset.by === order.by ? (order.down ? "descending" : "ascending") : null;
 }
 
@@ -209,8 +200,6 @@ export function showOverview(list, openGame) {
   games = list;
   open = openGame;
   tiles(); matrix(); lately(); table();
-  $("o-lesson").textContent = "Your first lesson";
-  load(`last/${list.length}.json`).then((saved) => { if (games === list) { $("o-lesson").textContent = saved.top ?? "Your lessons"; } }).catch(() => {});
 }
 
 $("o-period").onclick = (event) => {

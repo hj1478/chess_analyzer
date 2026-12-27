@@ -28,10 +28,8 @@ function openGame(file) {
   $("costly").innerHTML = file.costly;
   $("moves").innerHTML = file.list;
   $("moves").querySelectorAll(".m[title]").forEach((el, i) => { el.dataset.ply = i + 1; });
-  $("slider").max = file.moves.length;
-  $("slider").hidden = !file.moves.length;
-  $("link").replaceChildren(...(file.url ? [make("a", { className: "button", href: file.url, target: "_blank", rel: "noopener", textContent: "Open this game on chess.com" })] : []));
-  $("foot").textContent = file.foot;
+  $("moves").querySelector(".ca-moves + .ca-muted")?.remove();  // the grades are explained above the board already
+  if (file.url) $("head").querySelector(".caption p")?.append(" · ", make("a", { href: file.url, target: "_blank", rel: "noopener", title: file.foot, textContent: "chess.com" }));
   showGame();
   drawWinChart();
 }
@@ -91,8 +89,6 @@ function showGame() {
     + (here.line.length ? `<div class="ca-muted">Engine's best line from here (its first move is the blue arrow)</div><div class="line">${here.words}</div>` : "");
 
   for (const el of $("moves").querySelectorAll("[data-ply]")) el.classList.toggle("now", +el.dataset.ply === ply);
-  $("slider").value = ply;
-  $("slider").setAttribute("aria-valuetext", ply ? game.moves[ply - 1].label : "start");
   const errors = game.moves.flatMap((move, i) => (move.serious ? [i] : []));  // i is also the position before the error
   const jumps = { first: ply ? 0 : null, prev: ply ? ply - 1 : null, next: ply < count ? ply + 1 : null, last: ply < count ? count : null,
     "prev-error": errors.findLast((p) => p < ply) ?? null, "next-error": errors.find((p) => p > ply) ?? null };
@@ -245,15 +241,22 @@ const shown = {};  // what each tab is showing, so going back to it keeps your p
 
 const TITLES = { overview: `Welcome back, ${site.me}`, puzzles: "Puzzles", review: "Game review", lessons: "Your lessons", progress: "Your progress", stats: "Your statistics" };
 
-/** Puts each heading and what follows it in a panel. */
+const opened = new Set(["Are you improving?"]);  // the sections that are unfolded, by their heading
+
+/** Puts each heading and what follows it in a panel. The long pages show only the headings until you open one. */
 function panels(pane) {
   let body = null;
   for (const el of [...pane.children]) {
     if (el.matches("h2")) {
-      const panel = make("section", { className: "panel" });
+      const title = el.textContent, panel = make(tab === "lessons" ? "section" : "details", { className: "panel", open: opened.has(title) });
       body = make("div", { className: "panel-body" });
       el.before(panel);
-      panel.append(make("div", { className: "panel-head" }, el), body);
+      if (tab === "lessons") el.remove();  // the page's title says the same
+      else {
+        panel.append(make("summary", { className: "panel-head" }, el));
+        panel.ontoggle = () => { opened[panel.open ? "add" : "delete"](title); if (panel.open) panel.dispatchEvent(new Event("unfold")); };
+      }
+      panel.append(body);
     } else body?.append(el);
   }
 }
@@ -264,8 +267,6 @@ async function showTab() {
   }
   for (const name of Object.keys(TITLES)) $(name).hidden = name !== tab;
   $("title").textContent = TITLES[tab];
-  $("crumb").textContent = tab === "overview" ? "Overview" : TITLES[tab];
-  $("export").hidden = tab !== "overview";
   stopEngine();  // whatever it was doing was for the page that was left
   if (tab === "overview") return showOverview(among(), (g) => openGameAt(g, 0));
   if (tab === "puzzles") return openPuzzles({ last: () => last, openGame: openGameAt });
@@ -285,7 +286,11 @@ async function showTab() {
     pane.innerHTML = part.html;
     panels(pane);
     pane.querySelectorAll("[data-practice]").forEach((el) => practice(el, part.practice[el.dataset.practice]));
-    pane.querySelectorAll("[data-chart]").forEach((el) => drawChart(el, part.charts[el.dataset.chart]));
+    const draw = (root) => root.querySelectorAll("[data-chart]").forEach((el) => drawChart(el, part.charts[el.dataset.chart]));
+    for (const el of pane.children) {  // a chart takes its width from the page, so a folded one waits
+      if (el.matches("details:not([open])")) el.addEventListener("unfold", () => draw(el), { once: true });
+      else draw(el);
+    }
   } catch (error) {
     console.error(error);
     if (shown[name] === want) { delete shown[name]; pane.replaceChildren(failed()); }
@@ -333,7 +338,6 @@ document.addEventListener("keydown", (event) => {
   const to = { ArrowLeft: ply - 1, ArrowRight: ply + 1 }[event.key];
   if (to !== undefined) { event.preventDefault(); goTo(to); }
 });
-$("slider").oninput = () => goTo(+$("slider").value);
 
 // ---------------------------------------------------------- sidebar
 
@@ -357,7 +361,8 @@ function listGames() {
   if ($("worst").checked) list = [...list].sort((a, b) => (a.accuracy ?? 999) - (b.accuracy ?? 999));
   $("game").replaceChildren(...list.map((g) => make("option", { value: g.key, textContent: nameOf(g) })));
   $("found").textContent = none ? "No games match these filters; showing all games."
-    : `${list.length.toLocaleString("en")} of ${all.length.toLocaleString("en")} games. The percentage is your accuracy.`;
+    : `${list.length.toLocaleString("en")} of ${all.length.toLocaleString("en")} games`;
+  $("filter").classList.toggle("on", !!(result || type || $("worst").checked));
   if (!list.includes(entry)) entry = list[0];
   $("game").value = entry.key;
   return showEntry();
@@ -379,7 +384,7 @@ async function showEntry() {
 
 function include(n) {
   last = n;
-  $("span").textContent = site.spans[n];
+  $("count").title = `Every page uses only these games: ${site.spans[n]}`;
   picks.progress = picks.lessons = 0;
   listGames();
   showTab();
@@ -391,7 +396,6 @@ $("count").append(
   make("option", { value: "other", textContent: "Another number..." }));
 $("number").max = total;
 $("number").value = Math.min(20, total);
-$("search").nextElementSibling.textContent = /Mac|iP(hone|ad)/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
 $("steps").textContent = total > site.every ? `Above ${site.every}, this goes in steps of ${site.step}.` : "";
 function includeNumber() {
   let n = Math.round(+$("number").value) || 1;
@@ -413,6 +417,7 @@ $("result").onclick = (event) => {
   listGames();
 };
 $("type").onchange = $("worst").onchange = listGames;
+$("filter").onclick = () => { $("filters").hidden = !$("filters").hidden; $("filter").setAttribute("aria-expanded", !$("filters").hidden); };
 
 /** Shows a game, at a position in it, whatever the filters were. */
 async function openGameAt(which, at) {

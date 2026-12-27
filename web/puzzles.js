@@ -57,6 +57,7 @@ async function next() {
     const from = settings.fresh ? unsolved : others;
     if (!from.length) {
       $("p-count").textContent += settings.fresh && others.length ? " You have solved them all: untick the box to see them again." : " Choose something else, or include more games.";
+      $("p-more").open = true;  // where it says so, and where to change it
       if (!puzzle) $("p-message").textContent = "No puzzle matches these settings.";
       return;
     }
@@ -308,17 +309,15 @@ function render() {
 
   $("p-play").hidden = !!bot;
   $("p-play").disabled = status === "checking" || isOver(chess);
-  $("p-play-note").textContent = bot ? "You can change the strength at any time. It counts from the bot's next move."
-    : isOver(chess) ? "This game is over, so there is nothing left to play."
-    : history.length ? "The game goes on from the position on the board, with your move played." : "The game goes on from the position on the board.";
-  $("p-moves").textContent = history.length ? variation(puzzle.fen, sansOf(puzzle.fen, history)) : "No moves yet.";
+  $("p-judge-row").hidden = !bot;
+  $("p-moves").hidden = !history.length;
+  $("p-moves").textContent = history.length ? variation(puzzle.fen, sansOf(puzzle.fen, history)) : "";
   $("p-open").hidden = !game;
 
   const solved = Object.keys(score.solved).length;
   $("p-solved").textContent = solved.toLocaleString("en");
   $("p-clean").textContent = score.tried ? `${whole(100 * score.clean / score.tried)}%` : "-";
   $("p-streak").textContent = score.streak;
-  $("p-best").textContent = `best: ${score.best}`;
 }
 
 const replayed = (moves) => {
