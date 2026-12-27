@@ -1,5 +1,5 @@
 // The first page: the numbers that matter, how much you play and win, and your latest games.
-import { $, site, load, make, whole, recall, remember } from "common";
+import { $, site, load, make, whole } from "common";
 
 const NS = "http://www.w3.org/2000/svg";
 const draw = (tag, attributes, ...children) => {
@@ -18,7 +18,7 @@ const words = (time, year = false) => { const d = new Date(time); return `${d.ge
 let games = [], open = null;
 
 /** A tip that follows the pointer over a chart. `find(x)` gives {html, x} for a place in the drawing. */
-function tips(holder, svg, find) {
+function tips(holder, svg, find, leave = () => {}) {
   const tip = make("div", { className: "tip", hidden: true }), line = draw("line", { class: "guide", visibility: "hidden" });
   svg.append(line);
   holder.append(tip);
@@ -34,7 +34,7 @@ function tips(holder, svg, find) {
     tip.style.left = `${at + 14 + tip.offsetWidth > box.width ? at - tip.offsetWidth - 14 : at + 14}px`;
   };
   svg.onpointermove = svg.onpointerdown = move;
-  svg.onpointerleave = () => { tip.hidden = true; line.setAttribute("visibility", "hidden"); };
+  svg.onpointerleave = () => { leave(); tip.hidden = true; line.setAttribute("visibility", "hidden"); };
 }
 
 // ------------------------------------------------------------- tiles
@@ -76,12 +76,11 @@ function tiles() {
 
 // ----------------------------------------------- games played and won
 
-const CELL = 10, GAP = 1.6, ROWS = 28, LEFT = 34, BOTTOM = 26;
-const LABEL = 3;  // rows kept free above the tallest column for its percentage
+const LEFT = 42, PITCH = 14;  // room for the scale; the narrowest column
+const HEIGHT = 290;
 let period = "day";
-const ordered = { matrix: "date", lately: "date", ...recall("overview-order", {}) };  // or "high" or "low"
-const inOrder = (list, how, value) => (how === "date" ? list : [...list].sort((a, b) => (value(b) - value(a)) * (how === "high" ? 1 : -1)));
-const winRate = (p) => 100 * p.win / p.games;
+const share = (p, name) => 100 * p[name] / p.games;
+const round = (n) => { const steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000]; return steps.find((step) => step >= n) ?? n; };
 
 function periods() {
   const key = { day: (t) => t, week: (t) => t - ((new Date(t).getUTCDay() + 6) % 7) * DAY, month: (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); } }[period];
@@ -89,80 +88,79 @@ function periods() {
   const dated = games.filter((g) => g.day), found = new Map();
   if (!dated.length) return [];
   const end = key(dayOf(dated[0].day));
-  for (let t = key(dayOf(dated.at(-1).day)); t <= end; t = after(t)) found.set(t, { start: t, end: after(t) - DAY, games: 0, win: 0, draw: 0, loss: 0 });
-  for (const g of dated) { const p = found.get(key(dayOf(g.day))); p.games++; p[g.result]++; }
+  for (let t = key(dayOf(dated.at(-1).day)); t <= end; t = after(t)) found.set(t, { start: t, end: after(t) - DAY, games: 0, win: 0, draw: 0, loss: 0, results: [] });
+  for (const g of [...dated].reverse()) { const p = found.get(key(dayOf(g.day))); p.games++; p[g.result]++; p.results.push(g.result); }
   return [...found.values()];
 }
 
+/** One tile for each game, stacked in the order they were played: along each row, from the bottom up. */
 function matrix() {
-  const holder = $("o-matrix"), width = Math.max(260, holder.clientWidth);
-  const columns = Math.floor((width - LEFT) / CELL);
-  let list = periods();
-  const all = list.length;
-  if (list.length > columns) list = list.slice(-columns);
-  const days = list.length, sorted = ordered.matrix !== "date", sum = (name) => list.reduce((n, p) => n + p[name], 0);
-  for (const name of ["win", "draw", "loss"]) $(`o-${name}`).textContent = sum("games") ? `${whole(100 * sum(name) / sum("games"))}%` : "";
-  if (sorted) list = inOrder(list.filter((p) => p.games).sort((a, b) => b.games - a.games), ordered.matrix, winRate);
-  const wide = Math.max(1, Math.floor(columns / Math.max(1, list.length))), block = wide > 2 ? wide - 1 : wide;  // squares across
-  const most = Math.max(1, ...list.map((p) => p.games)), unit = Math.ceil(most / (block * (ROWS - LABEL)));
-  const rows = Math.min(ROWS, Math.max(8, Math.ceil(most / unit / block) + LABEL)), height = rows * CELL;
-  const svg = draw("svg", { viewBox: `0 0 ${width} ${height + BOTTOM}`, role: "img",
-    "aria-label": `Games per ${period}, ${words(list[0]?.start ?? 0)} to ${words(list.at(-1)?.end ?? 0)}: ${games.length} played, ${games.filter((g) => g.result === "win").length} won` });
-  const square = (column, row, look) => draw("rect", { x: LEFT + column * CELL, y: height - (row + 1) * CELL, width: CELL - GAP, height: CELL - GAP, class: look });
-  const used = list.length * wide, labels = [];
+  const holder = $("o-matrix"), width = Math.max(260, holder.clientWidth), room = width - LEFT;
+  const every = periods(), list = every.slice(-Math.floor(room / PITCH));
+  if (!list.length) return holder.replaceChildren();
+  const total = { games: 0, win: 0, draw: 0, loss: 0 };
+  for (const p of list) for (const name in total) total[name] += p[name];
+  for (const name of ["win", "draw", "loss"]) $(`o-${name}`).textContent = `${whole(share(total, name))}%`;
+
+  const column = Math.min(room / list.length, 420), across = period === "day" ? 1 : Math.max(1, Math.floor(column * 0.82 / 13));
+  const tile = period === "day" ? Math.min(column, 24) : column * 0.82 / across, most = Math.max(...list.map((p) => p.games));
+  const rows = Math.ceil(most / across), tall = Math.min(16, HEIGHT / rows), height = Math.round(rows * tall) + 8, gap = Math.min(2, tall * 0.25);
+  const left = (i) => LEFT + i * column + (column - across * tile) / 2, middle = (i) => LEFT + (i + 0.5) * column;
+  const svg = draw("svg", { viewBox: `0 0 ${width} ${height + 48}`, role: "img",
+    "aria-label": `Games per ${period}, ${words(list[0].start)} to ${words(list.at(-1).end)}: ${total.games} played, ${total.win} won` });
+
+  const step = round(most / 4);
+  for (let n = 0; n <= rows * across; n += step) {
+    const y = height - n / across * tall;
+    svg.append(draw("line", { x1: LEFT, x2: width, y1: y, y2: y, class: n ? "grid" : "base" }), draw("text", { x: LEFT - 8, y: y + 4, "text-anchor": "end" }, `${n}`));
+  }
+  const hover = draw("rect", { class: "hover", y: 0, width: column, height, rx: 4, visibility: "hidden" });
+  svg.append(hover);
+  list.forEach((p, i) => p.results.forEach((result, n) => svg.append(draw("rect", {
+    x: left(i) + (n % across) * tile + 1, y: height - (Math.floor(n / across) + 1) * tall, width: tile - 2, height: tall - gap, rx: Math.min(2.5, tall / 3), class: result }))));
+
+  // Below: how many were won, then the dates.
+  svg.append(draw("text", { x: LEFT - 8, y: height + 17, "text-anchor": "end", class: "percent" }, "Won %"));
+  list.forEach((p, i) => { if (p.games) svg.append(draw("text", { x: middle(i), y: height + 17, "text-anchor": "middle", class: `percent ${column < 20 ? "small" : ""}` }, `${whole(share(p, "win"))}`)); });
+  const apart = Math.ceil(58 / column);
   list.forEach((p, i) => {
-    const filled = p.games ? Math.max(1, Math.round(p.games / unit)) : 0;
-    // A square that stands for several games takes the colour of the one in its middle: wins first, then draws, then losses.
-    const look = (n) => { const game = (n + 0.5) * p.games / filled; return game < p.win ? "win" : game < p.win + p.draw ? "draw" : "loss"; };
-    for (let row = 0; row < rows; row++) for (let c = 0; c < wide; c++) {
-      const n = row * block + c;
-      svg.append(square(i * wide + c, row, c >= block || n >= filled ? "none" : look(n)));
-    }
-    if (p.games) {
-      const x = LEFT + (i * wide + block / 2) * CELL - GAP / 2, y = height - Math.ceil(filled / block) * CELL - 4, text = `${whole(winRate(p))}%`;
-      labels.push(block * CELL >= 28 ? draw("text", { x, y, class: "percent", "text-anchor": "middle" }, text)
-        : draw("text", { transform: `translate(${x + 3} ${y}) rotate(-90)`, class: "percent small" }, text));
-    }
+    if (i % apart || middle(i) > width - 18) return;
+    svg.append(draw("text", { x: middle(i), y: height + 38, "text-anchor": "middle" }, period === "month" ? MONTHS[new Date(p.start).getUTCMonth()] : words(p.start)));
   });
-  svg.append(...labels);
-  const step = Math.max(1, Math.round(rows / 4));
-  for (let row = 0; row < rows; row += step) svg.append(draw("text", { x: LEFT - 8, y: height - row * CELL, "text-anchor": "end" }, `${row * block * unit}`));
-  const gap = Math.ceil(56 / (wide * CELL));
-  if (sorted && gap > 1) {
-    const [first, final] = ordered.matrix === "high" ? ["highest win %", "lowest"] : ["lowest win %", "highest"];
-    svg.append(draw("text", { x: LEFT, y: height + 18 }, first), draw("text", { x: LEFT + used * CELL, y: height + 18, "text-anchor": "end" }, final));
-  } else list.forEach((p, i) => { if (i % gap === 0 && (i * wide + 4) * CELL < used * CELL) svg.append(draw("text", { x: LEFT + i * wide * CELL, y: height + 18 }, period === "month" ? MONTHS[new Date(p.start).getUTCMonth()] : words(p.start))); });
   holder.replaceChildren(svg);
   tips(holder, svg, (x) => {
-    const i = Math.floor((x - LEFT) / (wide * CELL)), p = list[i];
+    const i = Math.floor((x - LEFT) / column), p = list[i];
+    hover.setAttribute("visibility", x >= LEFT && p ? "visible" : "hidden");
     if (x < LEFT || !p) return null;
+    hover.setAttribute("x", LEFT + i * column);
     const when = period === "day" ? words(p.start, true) : period === "week" ? `${words(p.start)} to ${words(p.end)}` : `${MONTHS[new Date(p.start).getUTCMonth()]} ${new Date(p.start).getUTCFullYear()}`;
-    return { x: LEFT + (i * wide + block / 2) * CELL, bottom: height, html: `<div>${when}: ${p.games ? `won ${whole(winRate(p))}%` : "no games"}</div><p><i class="key win"></i>Won <b>${p.win}</b></p><p><i class="key draw"></i>Drew <b>${p.draw}</b></p><p><i class="key loss"></i>Lost <b>${p.loss}</b></p>` };
-  });
-  $("o-unit").textContent = `${unit === 1 ? "Each square is one game" : `Each square is about ${unit} games`}. The percentage is how many you won.${days < all ? ` Showing the last ${days} ${period}s.` : ""}`;
+    return { x: middle(i), bottom: 0, html: `<div>${when}: ${p.games ? `won ${whole(share(p, "win"))}%` : "no games"}</div><p><i class="key win"></i>Won <b>${p.win}</b></p><p><i class="key draw"></i>Drew <b>${p.draw}</b></p><p><i class="key loss"></i>Lost <b>${p.loss}</b></p>` };
+  }, () => hover.setAttribute("visibility", "hidden"));
+  $("o-unit").textContent = `Each tile is one game, in the order you played them: the first is at the bottom${across > 1 ? " left" : ""}. `
+    + (list.length < every.length ? `Showing the last ${list.length} ${period}s.` : "");
 }
 
 // -------------------------------------------------- last twenty games
 
 function lately() {
-  const list = inOrder(games.filter((g) => g.accuracy !== null).slice(0, 20).reverse(), ordered.lately, (g) => g.accuracy), holder = $("o-lately");
+  const list = games.filter((g) => g.accuracy !== null).slice(0, 20).reverse(), holder = $("o-lately");
   $("o-average").textContent = list.length ? `${whole(mean(numbers(list, "accuracy")))}%` : "-";
   const theirs = numbers(list, "theirs");
   $("o-theirs").textContent = theirs.length ? `your opponents: ${whole(mean(theirs))}%` : "";
   if (!list.length) return holder.replaceChildren();
-  const width = Math.max(220, holder.clientWidth), height = 165, side = 38, step = (width - side) / list.length, y = (v) => height - v * (height - 8) / 100;
-  const svg = draw("svg", { viewBox: `0 0 ${width} ${height + BOTTOM + 30}`, role: "img", "aria-label": `Accuracy in your last ${list.length} games: ${list.map((g) => whole(g.accuracy)).join(", ")}` });
+  const width = Math.max(220, holder.clientWidth), height = 165, side = LEFT, step = (width - side) / list.length, y = (v) => height - v * (height - 8) / 100;
+  const svg = draw("svg", { viewBox: `0 0 ${width} ${height + 56}`, role: "img", "aria-label": `Accuracy in your last ${list.length} games: ${list.map((g) => whole(g.accuracy)).join(", ")}` });
   for (const v of [0, 25, 50, 75, 100]) svg.append(draw("line", { x1: side, x2: width, y1: y(v), y2: y(v), class: "grid" }), draw("text", { x: side - 6, y: y(v) + 4, "text-anchor": "end" }, `${v}%`));
-  const bar = (x, v, look) => draw("rect", { x: x - 1.75, y: y(v), width: 3.5, height: height - y(v), rx: 1.5, class: look });
+  const thick = Math.max(3.5, Math.min(14, step * 0.3)), aside = thick / 2 + 0.75;
+  const bar = (x, v, look) => draw("rect", { x: x - thick / 2, y: y(v), width: thick, height: height - y(v), rx: Math.min(3, thick / 2.4), class: look });
   list.forEach((g, i) => {
     const x = side + step * (i + 0.5), number = (v, y, look) => draw("text", { x, y, "text-anchor": "middle", class: `percent ${step < 14 ? "small" : ""} ${look}` }, `${whole(v)}`);
-    svg.append(bar(x - 2.4, g.accuracy, g.result));
-    if (g.theirs !== null) svg.append(bar(x + 2.4, g.theirs, "them"), number(g.theirs, height + 29, "quiet"));
+    svg.append(bar(x - aside, g.accuracy, g.result));
+    if (g.theirs !== null) svg.append(bar(x + aside, g.theirs, "them"), number(g.theirs, height + 29, "quiet"));
     svg.append(number(g.accuracy, height + 15, ""));
   });
-  const [first, final] = { date: [list[0].date, list.at(-1).date], high: ["highest", "lowest"], low: ["lowest", "highest"] }[ordered.lately];
   svg.append(draw("text", { x: side - 6, y: height + 15, "text-anchor": "end", class: "percent" }, "You"), draw("text", { x: side - 6, y: height + 29, "text-anchor": "end", class: "percent quiet" }, "Them"),
-    draw("text", { x: side, y: height + 48 }, first), draw("text", { x: width, y: height + 48, "text-anchor": "end" }, final));
+    draw("text", { x: side, y: height + 48 }, list[0].date), draw("text", { x: width, y: height + 48, "text-anchor": "end" }, `${list.at(-1).date}, latest`));
   holder.replaceChildren(svg);
   tips(holder, svg, (x) => {
     const i = Math.floor((x - side) / step), g = list[i];
@@ -227,11 +225,6 @@ $("o-period").onclick = (event) => {
   for (const other of $("o-period").children) other.setAttribute("aria-pressed", other === button);
   matrix();
 };
-for (const [name, redraw] of [["matrix", matrix], ["lately", lately]]) {
-  const select = $(`o-${name}-order`);
-  select.value = ordered[name];
-  select.onchange = () => { ordered[name] = select.value; remember("overview-order", ordered); redraw(); };
-}
 $("o-result").onclick = (event) => {
   const button = event.target.closest("button");
   if (!button) return;
