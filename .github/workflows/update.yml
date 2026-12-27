@@ -1,0 +1,74 @@
+# Once a day: fetch the new chess.com games, analyse them, rebuild the site and publish it.
+# To run it by hand: Actions > Update games > Run workflow.
+name: Update games
+
+on:
+  schedule:
+    - cron: "17 19 * * *"  # 19:17 UTC, after the day's last games
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/update.yml"]  # try every change to this file straight away
+
+permissions:
+  contents: write  # commit the update
+  pages: write     # ask for it to be published
+
+concurrency: update-games
+
+env:
+  PLAYER: joshuah14782
+  SINCE: 2026-09
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04  # its Stockfish package is version 16, which analysed the earlier games
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: constraints.txt
+      - name: Install
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq stockfish
+          echo /usr/games >> "$GITHUB_PATH"
+          pip install -q -r requirements.txt -c constraints.txt
+
+      - name: Fetch the games
+        run: |
+          python saved.py load
+          python fetch.py "$PLAYER" --since "$SINCE"
+
+      # One game that fails must not hold back the others, so its error is reported at the end.
+      - name: Analyse the new ones
+        id: analyse
+        continue-on-error: true
+        run: python analyze.py --max-games 200
+
+      - name: Rebuild the site
+        id: build
+        run: |
+          python saved.py save
+          if [ -z "$(git status --porcelain games)" ]; then echo "No new games."; exit 0; fi
+          python build_site.py
+          echo "changed=yes" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        if: steps.build.outputs.changed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add games docs
+          git commit -qm "Update the site with games up to $(date -u '+%-d %B')"
+          git pull -q --rebase
+          git push -q
+          # A commit made by a workflow does not publish the site by itself.
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+
+      - name: Report games that could not be analysed
+        if: steps.analyse.outcome == 'failure'
+        run: echo "::error::See the step 'Analyse the new ones'."; exit 1
