@@ -48,7 +48,7 @@ app.BOARD_COLORS = {
 }
 ARROW = "#257de0"  # the texts call it the blue arrow
 
-MODULES = ["board", "chess", "engine", "common", "bot", "overview", "puzzles", "openings"]  # what site.js is made of
+MODULES = ["board", "chess", "engine", "common", "human", "bot", "overview", "puzzles", "openings"]  # what site.js is made of
 WEB = Path(__file__).resolve().parent / "web"
 EVERY = 100  # up to this many recent games, every number is available...
 STEP = 10  # ...and above it, every tenth
