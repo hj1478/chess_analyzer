@@ -5,4 +5,5 @@ markdown-it-py>=3
 pandas>=2.2
 altair>=5
 streamlit>=1.65
+anthropic>=2
 pytest>=8

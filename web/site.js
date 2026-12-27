@@ -3,6 +3,7 @@
 import { Chess } from "chess";
 import { evaluate, stop as stopEngine } from "engine";
 import { openPuzzles } from "puzzles";
+import { openOpenings } from "openings";
 import { showOverview } from "overview";
 import {
   $, site, total, files, load, failed, make, whole, parse, legalChoices, variation, sansOf, isOver,
@@ -82,7 +83,7 @@ function showGame() {
     );
   } else stopEngine();
 
-  const said = (i, verb) => `<p>${game.moves[i].said.replace("{verb}", verb)}</p>`;
+  const said = (i, verb) => `<p>${game.moves[i].said.replace("{verb}", verb)}</p>${game.moves[i].why ? `<div class="why">${game.moves[i].why}</div>` : ""}`;
   const over = ply === count && !tried.length && isOver(chess);
   $("position").innerHTML = (ply ? said(ply - 1, "played") : "<p><b>Start position</b></p>")
     + (ply < count ? said(ply, "then played") : over ? "<p>Game over.</p>" : "")
@@ -239,7 +240,7 @@ let tab = "overview";
 const picks = { progress: 0, lessons: 0, stats: 0 };
 const shown = {};  // what each tab is showing, so going back to it keeps your place
 
-const TITLES = { overview: `Welcome back, ${site.me}`, puzzles: "Puzzles", review: "Game review", lessons: "Your lessons", progress: "Your progress", stats: "Your statistics" };
+const TITLES = { overview: `Welcome back, ${site.me}`, puzzles: "Puzzles", openings: "Openings", review: "Game review", lessons: "Your lessons", progress: "Your progress", stats: "Your statistics" };
 
 const opened = new Set(["Are you improving?"]);  // the sections that are unfolded, by their heading
 
@@ -270,6 +271,7 @@ async function showTab() {
   stopEngine();  // whatever it was doing was for the page that was left
   if (tab === "overview") return showOverview(among(), (g) => openGameAt(g, 0));
   if (tab === "puzzles") return openPuzzles({ last: () => last, openGame: openGameAt });
+  if (tab === "openings") return openOpenings({ last: () => last, shown: () => tab }, inAddress()[1]);
   if (tab === "review") {
     if (tried.length) showGame();  // asks the engine again
     if (chartWaiting) drawWinChart();
@@ -298,7 +300,11 @@ async function showTab() {
 }
 
 // The slash keeps the browser from scrolling to the element of that name.
-const pageInAddress = () => { const name = location.hash.slice(2); return Object.hasOwn(TITLES, name) ? name : "overview"; };
+const inAddress = () => {  // "#/openings/Slav%20Defense" -> ["openings", "Slav Defense"]
+  const [name, ...rest] = location.hash.slice(2).split("/");
+  try { return [name, decodeURIComponent(rest.join("/"))]; } catch { return [name, ""]; }
+};
+const pageInAddress = () => { const [name] = inAddress(); return Object.hasOwn(TITLES, name) ? name : "overview"; };
 function followAddress() {
   tab = pageInAddress();
   showTab();

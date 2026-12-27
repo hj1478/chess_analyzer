@@ -111,11 +111,11 @@ function solve(words) {
 function about() {  // told only once it cannot give the answer away
   if (!puzzle.mine) {
     const themes = puzzle.themes.map((i) => site.puzzles.themes[i]).join(", ");
-    return `<p>Puzzle rating ${puzzle.rating}${themes ? ` · ${themes}` : ""}.</p>`;
+    return `${puzzle.why ? `<p>${puzzle.why}</p>` : ""}<p>Puzzle rating ${puzzle.rating}${themes ? ` · ${themes}` : ""}.</p>`;
   }
   const [before, after] = puzzle.win.map(whole);
   return `<p>In the game you played ${bold(puzzle.played)}`
-    + (before > after ? `, and your chance of winning went from ${before}% to ${after}%` : "") + (puzzle.detail ? `: ${puzzle.detail}` : "") + ".</p>";
+    + (before > after ? `, and your chance of winning went from ${before}% to ${after}%` : "") + `.${puzzle.why ? ` ${puzzle.why}` : ""}</p>`;
 }
 
 async function tryMove(uci) {
@@ -251,9 +251,20 @@ function takeBack() {
   turnOver();
 }
 
+/** Plays the bot from any position, such as one in an opening. */
+export function playFrom({ fen, color, title }) {
+  stopEngine();
+  puzzle = { id: "", fen, color, title, line: [], back: location.hash };
+  history = []; expected = []; status = "free"; said = ""; resume = null;
+  bot = { from: [], thinking: false, failed: false };
+  resume = turnOver;  // once the page is showing
+  location.hash = "#/puzzles";
+}
+
 function leaveBot() {
   run++;
   stopEngine();
+  if (puzzle.back) { const { back } = puzzle; puzzle = bot = null; location.hash = back; return; }
   history = bot.from;
   bot = null;
   render();
@@ -284,7 +295,7 @@ function render() {
   $("p-eval").textContent = "";
 
   const game = puzzle.mine ? site.games[puzzle.game] : null;
-  $("p-title").textContent = game ? `Your game against ${game.opponent}, ${game.date}` : "General puzzle";
+  $("p-title").textContent = game ? `Your game against ${game.opponent}, ${game.date}` : puzzle.title ?? "General puzzle";
   $("p-side").textContent = `You are ${side}`;
   $("p-side").dataset.side = side;
   $("p-message").className = `note ${bot ? "plain" : { solved: "good", wrong: "bad" }[status] ?? "plain"}`;
@@ -296,7 +307,7 @@ function render() {
     ["Take back", takeBack, history.length > bot.from.length + (myTurn(new Chess(replayed(bot.from))) ? 0 : 1)],
     ["Start again from here", () => { stopEngine(); history = [...bot.from]; turnOver(); }, history.length > bot.from.length],
     [bot.failed ? "Try again" : null, turnOver, true],
-    ["Back to the puzzle", leaveBot, true],
+    [puzzle.back ? "Back to the opening" : "Back to the puzzle", leaveBot, true],
   ] : [
     [status === "wrong" ? "Try again" : null, tryAgain, true, "primary"],
     [["solving", "checking"].includes(status) ? "Hint" : null, giveHint, status === "solving" && !hint],
@@ -348,7 +359,7 @@ export function openPuzzles(given) {
   if (ready) {
     const again = resume;
     resume = null;
-    if (again) again(); else { render(); if (bot && !bot.thinking) judge(); }
+    if (!puzzle) next(); else if (again) again(); else { render(); if (bot && !bot.thinking) judge(); }
     count().catch(() => {});
     return;
   }
@@ -377,5 +388,7 @@ export function openPuzzles(given) {
     if ($("p-board").clientWidth) board.style.maxWidth = `${size()}px`;
   }, 100); });
   showSettings();
-  next();
+  if (!puzzle) return next();
+  resume = null;
+  turnOver();  // came here from an opening, to play on
 }

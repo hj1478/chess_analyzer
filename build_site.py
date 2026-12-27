@@ -30,6 +30,7 @@ logging.disable(logging.WARNING)
 
 import app  # noqa: E402
 import board as chessboard  # noqa: E402
+import explain  # noqa: E402
 import lessons  # noqa: E402
 import patterns  # noqa: E402
 from page import Page, markdown, rounded  # noqa: E402
@@ -47,7 +48,7 @@ app.BOARD_COLORS = {
 }
 ARROW = "#257de0"  # the texts call it the blue arrow
 
-MODULES = ["board", "chess", "engine", "common", "bot", "overview", "puzzles"]  # what site.js is made of
+MODULES = ["board", "chess", "engine", "common", "bot", "overview", "puzzles", "openings"]  # what site.js is made of
 WEB = Path(__file__).resolve().parent / "web"
 EVERY = 100  # up to this many recent games, every number is available...
 STEP = 10  # ...and above it, every tenth
@@ -144,6 +145,24 @@ def save_selection(job: tuple[int, int, Path]) -> None:
     (out / f"{last}.json").write_text(selection(last, total), encoding="utf-8")
 
 
+# ---------------------------------------------------------- explanations
+
+
+def words(answer: dict | None, otherwise: str = "") -> str:
+    """An explanation as HTML: Claude's if there is one, else the short one from the engine's lines."""
+    if not answer or "why" not in answer:
+        return html.escape(otherwise)
+    tip = f" <i>{html.escape(answer['tip'])}</i>" if answer["tip"] else ""
+    return html.escape(answer["why"]) + tip
+
+
+def why(row: dict, written: dict) -> str:
+    """What was wrong with one of my moves; nothing if it was fine."""
+    if not row["mine"] or not explain.needs_words(row):
+        return ""
+    return words(written.get(explain.move_key(row)), explain.plain(row))
+
+
 # ----------------------------------------------------------------- games
 
 
@@ -153,7 +172,7 @@ def game_key(game) -> str:
     return hashlib.sha1(text.encode()).hexdigest()[:12]
 
 
-def game_page(game) -> dict:
+def game_page(game, written: dict) -> dict:
     """One game: its texts, its moves and the engine's view of every position."""
     moves = app.load_moves.__wrapped__(game["id"], 0)
     is960 = bool(game["chess960"])
@@ -197,6 +216,7 @@ def game_page(game) -> dict:
                 "win": round(row["win_after"], 2),
                 "error": row["classification"] if row["mine"] and row["classification"] in app.ERRORS else None,
                 "serious": bool(row["mine"] and row["classification"] in ("Mistake", "Blunder")),
+                **({"why": text} if (text := why(row, written)) else {}),
             }
             for row in moves
         ],
@@ -232,7 +252,7 @@ def win_chart(moves: list[dict]) -> dict:
 LONGEST_MATE = 5  # forced checkmates up to this many moves are played out to the end
 
 
-def own_puzzle(row: dict) -> dict | None:
+def own_puzzle(row: dict, written: dict) -> dict | None:
     """The puzzle in one of my moves: a blunder or a missed quick checkmate, else None."""
     mate = row["mate_before"] if row["mate_before"] and 0 < row["mate_before"] <= LONGEST_MATE else None
     missed_mate = mate is not None and not (row["mate_after"] is not None and row["mate_after"] >= 0)
@@ -250,11 +270,11 @@ def own_puzzle(row: dict) -> dict | None:
         "best": row["best_move_san"],
         "win": [round(row["win_before"], 1), round(row["win_after"], 1)],
         "motif": tagged[0] if tagged else None,
-        "detail": tagged[1] if tagged else "",
+        "why": why(row, written),
     }
 
 
-def my_puzzles(games) -> dict:
+def my_puzzles(games, written: dict) -> dict:
     """The puzzles in my own games, newest game first."""
     place = {game_id: i for i, game_id in enumerate(games["id"])}
     came_from = {}  # the move that led to each position
@@ -263,12 +283,40 @@ def my_puzzles(games) -> dict:
             came_from[i, row["ply"] + 1] = row["uci"]
     puzzles = []
     for row in patterns.load_rows(app.DB):
-        if puzzle := own_puzzle(row):
+        if puzzle := own_puzzle(row, written):
             game = place[row["game_id"]]
             puzzles.append({"game": game, "prev": came_from.get((game, row["ply"])), **puzzle})
     puzzles.sort(key=lambda p: (p["game"], p["ply"]))
     found = {p["motif"] for p in puzzles}
     return {"motifs": {m: name for m, name in patterns.MOTIFS.items() if m in found}, "puzzles": puzzles}
+
+
+# -------------------------------------------------------------- openings
+
+
+def opening_positions() -> dict[str, int]:
+    """Where each position of web/openings/tree.json is in it. The file itself only says which moves lead where."""
+    tree = json.loads((WEB / "openings" / "tree.json").read_text(encoding="utf-8"))
+    boards, place, found = [(0, chess.Board())], {chess.Board().epd(): 0}, {0}
+    while boards:
+        i, board = boards.pop()
+        for uci, to, *_ in tree[i][3]:
+            if to >= 0 and to not in found:
+                after = board.copy(stack=False)
+                after.push_uci(uci)
+                place[after.epd()] = to
+                found.add(to)
+                boards.append((to, after))
+    return place
+
+
+def my_openings(games) -> list[list[int]]:
+    """For each of my games, newest first: the known opening positions it went through, in order."""
+    place, out = opening_positions(), []
+    for game_id in games["id"]:
+        moves = app.load_moves.__wrapped__(game_id, 0)[1:40]
+        out.append([place[epd] for row in moves if (epd := chess.Board(row["fen"]).epd()) in place])
+    return out
 
 
 # ------------------------------------------------------------------ page
@@ -329,9 +377,10 @@ def main(argv: list[str] | None = None) -> int:
         for _ in pool.imap_unordered(save_selection, jobs):
             pass
 
+    written = explain.saved()
     listing, spans, newest, longest = [], {}, None, []
     for i, game in games.iterrows():
-        page, key = game_page(game), game_key(game)
+        page, key = game_page(game, written), game_key(game)
         (out / "games" / f"{key}.json").write_text(dumps(page), encoding="utf-8")
         newest = newest or page
         listing.append(
@@ -359,10 +408,18 @@ def main(argv: list[str] | None = None) -> int:
     (out / "board.js").write_text(chessboard.JS, encoding="utf-8")
     for file in WEB.glob("*.js"):
         shutil.copy(file, out / file.name)
-    for folder in ("engine", "fonts", "puzzles"):
+    for folder in ("engine", "fonts", "puzzles", "openings"):
         shutil.copytree(WEB / folder, out / folder)
-    mine = my_puzzles(games)
+    for level in ("easy", "medium", "hard", "expert"):
+        file = out / "puzzles" / f"{level}.json"
+        puzzles = json.loads(file.read_text(encoding="utf-8"))
+        for puzzle in puzzles:
+            if text := words(written.get(explain.puzzle_key(puzzle))):
+                puzzle["why"] = text
+        file.write_text(dumps(puzzles), encoding="utf-8")
+    mine = my_puzzles(games, written)
     (out / "puzzles" / "mine.json").write_text(dumps(mine), encoding="utf-8")
+    (out / "openings" / "mine.json").write_text(dumps(my_openings(games)), encoding="utf-8")
     digest = hashlib.sha1()
     for file in sorted(out.rglob("*.js*")):
         digest.update(file.read_bytes())

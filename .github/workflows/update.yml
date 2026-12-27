@@ -47,11 +47,20 @@ jobs:
         continue-on-error: true
         run: python analyze.py --max-games 200
 
+      # Needs the secret ANTHROPIC_API_KEY (Settings > Secrets and variables > Actions); without it, this does nothing.
+      # The variables EXPLAIN_LIMIT and EXPLAIN_MODEL, set on the same page, change how many a day and by which model.
+      - name: Explain the mistakes and puzzles
+        id: explain
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python explain.py --limit "${{ vars.EXPLAIN_LIMIT || 200 }}" --model "${{ vars.EXPLAIN_MODEL || 'claude-opus-5-6' }}"
+
       - name: Rebuild the site
         id: build
         run: |
           python saved.py save
-          if [ -z "$(git status --porcelain games)" ]; then echo "No new games."; exit 0; fi
+          if [ -z "$(git status --porcelain games explanations)" ]; then echo "Nothing new."; exit 0; fi
           python build_site.py
           echo "changed=yes" >> "$GITHUB_OUTPUT"
 
@@ -62,7 +71,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add games docs
+          git add games explanations docs
           git commit -qm "Update the site with games up to $(date -u '+%-d %B')"
           git pull -q --rebase
           git push -q
@@ -72,3 +81,6 @@ jobs:
       - name: Report games that could not be analysed
         if: steps.analyse.outcome == 'failure'
         run: echo "::error::See the step 'Analyse the new ones'."; exit 1
+      - name: Report explanations that could not be written
+        if: steps.explain.outcome == 'failure'
+        run: echo "::error::See the step 'Explain the mistakes and puzzles'."; exit 1

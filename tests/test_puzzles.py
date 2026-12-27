@@ -11,6 +11,7 @@ WEB = Path(build_site.__file__).parent / "web"
 BACK_RANK = {
     "game_id": "g",
     "ply": 40,
+    "mine": 1,
     "fen": "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1",
     "move_number": 21,
     "color": "white",
@@ -30,15 +31,15 @@ BACK_RANK = {
 
 
 def test_a_missed_checkmate_is_a_puzzle_even_when_not_a_blunder():
-    puzzle = build_site.own_puzzle(BACK_RANK)
+    puzzle = build_site.own_puzzle(BACK_RANK, {})
     assert puzzle["line"] == ["a1a8"] and puzzle["mate"] == 1 and puzzle["motif"] == "missed_mate"
 
 
 def test_other_moves_are_not_puzzles():
-    assert build_site.own_puzzle({**BACK_RANK, "mate_after": 1}) is None  # still mating
-    assert build_site.own_puzzle({**BACK_RANK, "mate_before": None}) is None  # nothing lost
-    assert build_site.own_puzzle({**BACK_RANK, "uci": "a1a8", "san": "Ra8#"}) is None  # found it
-    assert build_site.own_puzzle({**BACK_RANK, "best_line": ""}) is None
+    assert build_site.own_puzzle({**BACK_RANK, "mate_after": 1}, {}) is None  # still mating
+    assert build_site.own_puzzle({**BACK_RANK, "mate_before": None}, {}) is None  # nothing lost
+    assert build_site.own_puzzle({**BACK_RANK, "uci": "a1a8", "san": "Ra8#"}, {}) is None  # found it
+    assert build_site.own_puzzle({**BACK_RANK, "best_line": ""}, {}) is None
 
 
 @pytest.mark.parametrize("level", ["easy", "medium", "hard", "expert"])
